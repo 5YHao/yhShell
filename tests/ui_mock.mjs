@@ -600,6 +600,68 @@ async function main() {
     throw new Error(`Agent command/result/conclusion order incorrect: ${JSON.stringify(commandOrder)}`);
   }
 
+  const firstChatId = await page.evaluate(() => {
+    document.querySelector('#ai-input').value = '标签 A 草稿';
+    return window.__yhState.chat.sessionId;
+  });
+  await page.click('#btn-ai-clear');
+  await page.waitForFunction((id) => window.__yhState.chat.sessionId !== id, {}, firstChatId);
+  const secondChatId = await page.evaluate(() => window.__yhState.chat.sessionId);
+  await page.evaluate((a, b) => {
+    document.querySelector('#ai-input').value = '标签 B 草稿';
+    window.__yhMockAgentEvents([
+      { session: a, type: 'busy', busy: true },
+      { session: a, type: 'delta', text: '后台 A 第一段' },
+      { session: b, type: 'busy', busy: true },
+      { session: b, type: 'delta', text: '前台 B 独立内容' },
+    ]);
+  }, firstChatId, secondChatId);
+  await sleep(250);
+  await page.evaluate((a) => window.__yhMockAgentEvents([
+    { session: a, type: 'delta', text: '，后台 A 完整结尾' },
+    { session: a, type: 'busy', busy: false },
+  ]), firstChatId);
+  await sleep(250);
+  await page.evaluate((a) => {
+    const tabs = [...window.__yhState.chatTabs.values()];
+    document.querySelectorAll('#ai-chat-tabs .ai-chat-tab')[tabs.findIndex((tab) => tab.sessionId === a)].click();
+  }, firstChatId);
+  const isolation = await page.evaluate((b) => ({
+    text: document.querySelector('#chat').innerText,
+    draft: document.querySelector('#ai-input').value,
+    otherBusy: window.__yhState.chatTabs.get(b).busy,
+  }), secondChatId);
+  if (!isolation.text.includes('后台 A 第一段，后台 A 完整结尾') || isolation.text.includes('前台 B 独立内容') ||
+      isolation.draft !== '标签 A 草稿' || !isolation.otherBusy) {
+    throw new Error(`AI chat isolation failed: ${JSON.stringify(isolation)}`);
+  }
+  await page.evaluate((b) => {
+    const tabs = [...window.__yhState.chatTabs.values()];
+    document.querySelectorAll('#ai-chat-tabs .ai-chat-tab-close')[tabs.findIndex((tab) => tab.sessionId === b)].click();
+  }, secondChatId);
+  await page.waitForSelector('#confirm-modal:not(.hidden)');
+  await page.click('#confirm-cancel');
+  if (!await page.evaluate((b) => window.__yhState.chatTabs.has(b) && window.__yhState.chatTabs.get(b).busy, secondChatId)) {
+    throw new Error('Cancelling close must preserve the running chat');
+  }
+  await page.evaluate((b) => {
+    const tabs = [...window.__yhState.chatTabs.values()];
+    document.querySelectorAll('#ai-chat-tabs .ai-chat-tab-close')[tabs.findIndex((tab) => tab.sessionId === b)].click();
+  }, secondChatId);
+  await page.click('#confirm-ok');
+  await page.waitForFunction((b) => !window.__yhState.chatTabs.has(b), {}, secondChatId);
+  if (!await page.evaluate((a) => window.__yhState.chat.sessionId === a && document.querySelector('#ai-input').value === '标签 A 草稿', firstChatId)) {
+    throw new Error('Closing a background chat changed the active chat');
+  }
+  await page.click('#btn-ai-clear');
+  await page.waitForFunction((a) => window.__yhState.chat.sessionId !== a, {}, firstChatId);
+  const closingChatId = await page.evaluate(() => window.__yhState.chat.sessionId);
+  await page.click('#ai-chat-tabs .ai-chat-tab[aria-selected="true"] + .ai-chat-tab-close');
+  await page.waitForFunction((id) => !window.__yhState.chatTabs.has(id), {}, closingChatId);
+  if (!await page.evaluate((a) => window.__yhState.chat.sessionId === a, firstChatId)) {
+    throw new Error('Closing the active chat did not select its neighbour');
+  }
+
   await page.click('#btn-ai-history');
   await page.waitForFunction("document.querySelectorAll('#history-list .history-row').length >= 2", { timeout: 10000 });
   await sleep(250);

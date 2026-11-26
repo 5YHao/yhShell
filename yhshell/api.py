@@ -364,6 +364,10 @@ class Api:
 
     # --------------------------------------------------------------- agent
     @_guard
+    def agent_create(self, session_id: str) -> dict[str, Any]:
+        return self._agent.create(str(session_id))
+
+    @_guard
     def agent_send(self, session_id: str, text: str) -> dict[str, Any]:
         return self._agent.send(str(session_id), text)
 

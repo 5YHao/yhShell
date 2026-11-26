@@ -11,7 +11,12 @@
     window.__yhErrors.push('rejection: ' + (reason && reason.stack ? reason.stack : String(reason)));
   });
 
-  const $ = (sel, root = document) => root.querySelector(sel);
+  const $ = (sel, root = document) => {
+    if (root === document && sel.startsWith('#chat ') && state.chat.node) {
+      return state.chat.node.querySelector(sel.slice(6));
+    }
+    return root.querySelector(sel);
+  };
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
   const TERM_THEMES = {
@@ -102,6 +107,7 @@
     pendingOutput: {},
     pollBusy: false,
     app: {},
+    chatTabs: new Map(),
     chat: {
       sessionId: null,
       busy: false,
@@ -2016,7 +2022,7 @@
 
   /* ------------------------------------------------------------ chat core */
   function chatContainer() {
-    return $('#chat');
+    return state.chat.node || $('#chat');
   }
 
   function scrollChat(force) {
@@ -2064,30 +2070,120 @@
     });
   }
 
-  function setChatSession(sid) {
-    if (state.chat.sessionId === sid) {
+  function renderChatTabs() {
+    const bar = $('#ai-chat-tabs');
+    bar.innerHTML = '';
+    state.chatTabs.forEach((tab) => {
+      const button = el('button', 'ai-chat-tab');
+      button.setAttribute('role', 'tab');
+      button.setAttribute('aria-selected', String(tab === state.chat));
+      button.title = tab.title || '新对话';
+      button.appendChild(el('span', 'tab-label', tab.title || '新对话'));
+      if (tab.busy) button.appendChild(el('span', 'tab-status', '运行中'));
+      else if ([...tab.toolCards.values()].some((view) => view.status === 'pending')) {
+        button.appendChild(el('span', 'tab-status', '待确认'));
+      }
+      button.addEventListener('click', () => activateChatTab(tab));
+      const item = el('div', 'ai-chat-tab-item');
+      const close = el('button', 'ai-chat-tab-close', '×');
+      close.type = 'button';
+      close.title = '关闭标签页';
+      close.setAttribute('aria-label', `关闭 ${tab.title || '新对话'}`);
+      close.addEventListener('click', (event) => {
+        event.stopPropagation();
+        closeChatTab(tab);
+      });
+      item.append(button, close);
+      bar.appendChild(item);
+    });
+  }
+
+  async function closeChatTab(tab) {
+    if (tab.closing || !state.chatTabs.has(tab.sessionId)) return;
+    tab.closing = true;
+    try {
+      const running = !tab.viewing && (tab.busy || tab.commandRunning ||
+        [...tab.toolCards.values()].some((view) => view.status === 'pending' || view.status === 'running'));
+      if (running) {
+        const confirmed = await confirmDialog('关闭会话', '此会话仍有任务运行或等待确认。关闭将停止该会话任务，已保存的历史记录不会删除。', '停止并关闭');
+        if (!confirmed) return;
+        const res = await call('agent_cancel', tab.sessionId);
+        if (!res.ok) {
+          toast(res.error || '停止会话失败', 'error');
+          return;
+        }
+      }
+      const tabs = [...state.chatTabs.values()];
+      const index = tabs.indexOf(tab);
+      if (state.chat === tab) {
+        const next = tabs[index + 1] || tabs[index - 1];
+        if (next) activateChatTab(next);
+        else {
+          const session = activeSession();
+          if (session && session.status === 'connected') {
+            if (!await createChatTab(session)) return;
+          } else makeChatTab(null, null);
+        }
+      }
+      if (tab.renderTimer) clearTimeout(tab.renderTimer);
+      tab.loadToken += 1;
+      if (state.chatTabs.get(tab.sessionId) === tab) state.chatTabs.delete(tab.sessionId);
+      tab.node.remove();
+      renderChatTabs();
       updateComposerState();
-      return;
+    } finally {
+      tab.closing = false;
     }
-    state.chat.viewing = null;
+  }
+
+  function activateChatTab(tab) {
+    if (state.chat === tab) return;
+    state.chat.draft = $('#ai-input').value;
+    state.chat.node = chatContainer();
+    const oldNode = $('#chat');
+    state.chat = tab;
+    oldNode.replaceWith(tab.node);
+    $('#ai-input').value = tab.draft || '';
+    autoGrowInput();
     hideChatBanner();
-    state.chat.sessionId = sid;
-    state.chat.busy = false;
-    state.chat.streamEl = null;
-    state.chat.streamText = '';
-    state.chat.toolCards = new Map();
-    state.chat.loadToken += 1;
-    const token = state.chat.loadToken;
-    const chat = chatContainer();
-    chat.innerHTML = '';
-    if (!sid) {
-      showChatEmpty(noSessionEmpty());
+    if (tab.viewing) showChatBanner(tab.viewing);
+    renderChatTabs();
+    updateComposerState();
+  }
+
+  function makeChatTab(sid, sshSessionId, title = '新对话') {
+    const node = el('div', 'chat');
+    node.id = 'chat';
+    const tab = { sessionId: sid, sshSessionId, title, node, draft: '', busy: false,
+      streamEl: null, streamText: '', renderTimer: null, loadToken: 0,
+      toolCards: new Map(), viewing: null };
+    state.chatTabs.set(sid, tab);
+    activateChatTab(tab);
+    showChatEmpty(sid ? suggestionsEmpty() : noSessionEmpty());
+    bindSuggestionButtons();
+    return tab;
+  }
+
+  function setChatSession(sid) {
+    if (state.chat.sshSessionId === sid && !state.chat.viewing) {
       updateComposerState();
       return;
     }
-    showChatEmpty(suggestionsEmpty());
-    bindSuggestionButtons();
-    loadChatHistory(sid, token);
+    const existing = [...state.chatTabs.values()].find((tab) => tab.sshSessionId === sid && !tab.viewing);
+    if (existing) activateChatTab(existing);
+    else {
+      const tab = makeChatTab(sid, sid);
+      if (sid) loadChatHistory(sid, tab.loadToken);
+    }
+  }
+
+  async function createChatTab(session, title) {
+    const res = await call('agent_create', session.id);
+    if (!res.ok) {
+      toast(res.error || '创建会话失败', 'error');
+      return null;
+    }
+    return makeChatTab(res.chatId, session.id, title);
   }
 
   async function loadChatHistory(sid, token) {
@@ -2211,12 +2307,13 @@
     const body = ensureStreamEl();
     state.chat.streamText += text;
     if (!state.chat.renderTimer) {
-      state.chat.renderTimer = setTimeout(() => {
-        state.chat.renderTimer = null;
-        if (!state.chat.streamEl) return;
-        state.chat.streamEl.innerHTML = renderMarkdown(state.chat.streamText) || '<span class="typing"><i></i><i></i><i></i></span>';
+      const tab = state.chat;
+      tab.renderTimer = setTimeout(() => withChat(tab, () => {
+        tab.renderTimer = null;
+        if (!tab.streamEl) return;
+        tab.streamEl.innerHTML = renderMarkdown(tab.streamText) || '<span class="typing"><i></i><i></i><i></i></span>';
         scrollChat(false);
-      }, 80);
+      }), 80);
     }
   }
 
@@ -2653,13 +2750,28 @@
     if (target.el) target.el.classList.toggle('agent-running', Boolean(running));
   }
 
+  function withChat(tab, action) {
+    const visible = state.chat;
+    state.chat = tab;
+    try { return action(); }
+    finally { state.chat = visible; }
+  }
+
   function handleAgentEvent(event) {
     if (!event || !event.type) return;
+    const tab = state.chatTabs.get(event.session);
+    if (!tab) return;
     if (event.type === 'tool_update') {
-      setAgentRunning(event.session, event.status === 'running');
-    } else if (event.type === 'busy' && !event.busy) {
-      setAgentRunning(event.session, false);
+      tab.commandRunning = event.status === 'running';
     }
+    const sshId = event.sshSession || tab.sshSessionId;
+    setAgentRunning(sshId, [...state.chatTabs.values()].some((item) => item.sshSessionId === sshId && item.commandRunning));
+    withChat(tab, () => applyAgentEvent(event));
+    renderChatTabs();
+    updateComposerState();
+  }
+
+  function applyAgentEvent(event) {
     // While browsing an archived conversation, live events of the active
     // session must not leak into the viewed transcript.
     if (state.chat.viewing) return;
@@ -2754,7 +2866,7 @@
   }
 
   function updateComposerState() {
-    const session = activeSession();
+    const session = state.sessions.get(state.chat.sshSessionId);
     const connected = session && session.status === 'connected';
     const busy = state.chat.busy;
     const viewing = state.chat.viewing;
@@ -2787,7 +2899,7 @@
       toast('正在查看历史记录，请点上方「继续此对话」或退出查看');
       return;
     }
-    const session = activeSession();
+    const session = state.sessions.get(state.chat.sshSessionId);
     if (!session) {
       toast('请先连接一台服务器', 'error');
       return;
@@ -2808,36 +2920,35 @@
     input.value = '';
     autoGrowInput();
     setChatBusy(true);
-    const res = await call('agent_send', session.id, text);
+    const tab = state.chat;
+    if (tab.title === '新对话') tab.title = text.split('\n')[0].slice(0, 28);
+    renderChatTabs();
+    const res = await call('agent_send', tab.sessionId, text);
     if (!res.ok) {
-      setChatBusy(false);
-      if (bubble && bubble.parentElement) bubble.remove();
-      input.value = text;
-      autoGrowInput();
-      appendNotice(res.error || '发送失败', 'error');
+      withChat(tab, () => {
+        setChatBusy(false);
+        if (bubble && bubble.parentElement) bubble.remove();
+        appendNotice(res.error || '发送失败', 'error');
+      });
+      tab.draft = text;
+      if (state.chat === tab) {
+        input.value = text;
+        autoGrowInput();
+      }
+      renderChatTabs();
+      updateComposerState();
       toast(res.error || '发送失败', 'error');
     }
   }
 
   async function stopAgent() {
-    const session = activeSession();
-    if (!session) return;
-    await call('agent_cancel', session.id);
+    if (state.chat.sessionId) await call('agent_cancel', state.chat.sessionId);
   }
 
   async function clearChat() {
     const session = activeSession();
     if (!session) return;
-    if (state.chat.viewing) {
-      toast('正在查看历史记录，请先退出查看');
-      return;
-    }
-    const ok = await confirmDialog('新对话', '开始新对话？当前对话已自动保存在本地历史记录中。', '开始新对话');
-    if (!ok) return;
-    await call('agent_clear', session.id);
-    state.chat.sessionId = null;
-    setChatSession(session.id);
-    toast('已开始新对话', 'success', 1800);
+    await createChatTab(session);
   }
 
   /* ------------------------------------------------------- history archive */
@@ -2973,6 +3084,12 @@
   }
 
   function enterViewing(record, entries) {
+    const existing = state.chatTabs.get(`archive-${record.id}`);
+    if (existing) {
+      activateChatTab(existing);
+      return;
+    }
+    makeChatTab(`archive-${record.id}`, null, record.title || '历史对话');
     state.chat.viewing = record;
     state.chat.busy = false;
     state.chat.streamEl = null;
@@ -2993,10 +3110,8 @@
 
   function exitViewing() {
     if (!state.chat.viewing) return;
-    state.chat.viewing = null;
     hideChatBanner();
     const session = activeSession();
-    state.chat.sessionId = null;
     if (session) {
       setChatSession(session.id);
     } else {
@@ -3020,16 +3135,25 @@
       toast('该对话属于另一台主机，请先连接对应服务器', 'error');
       return;
     }
-    const res = await call('agent_load', session.id, record.id);
+    const existing = [...state.chatTabs.values()].find((tab) => tab.recordId === record.id && tab.sshSessionId === session.id);
+    if (existing) {
+      activateChatTab(existing);
+      closeModal('history-modal');
+      return;
+    }
+    const tab = await createChatTab(session, record.title || '历史对话');
+    if (!tab) return;
+    const res = await call('agent_load', tab.sessionId, record.id);
     if (!res.ok) {
       toast(res.error || '载入历史对话失败', 'error');
       return;
     }
+    tab.recordId = record.id;
+    withChat(tab, () => {
+      chatContainer().innerHTML = '';
+      (res.entries || []).forEach((entry) => appendHistoryEntry(entry, false));
+    });
     closeModal('history-modal');
-    state.chat.viewing = null;
-    hideChatBanner();
-    state.chat.sessionId = null;
-    setChatSession(session.id);
     toast('已载入历史对话，可以继续提问', 'success');
   }
 

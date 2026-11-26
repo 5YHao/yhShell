@@ -508,6 +508,8 @@ class Conversation:
         self.busy = False
         self.cancel = threading.Event()
         self.env = ""
+        self.model: dict[str, Any] | None = None
+        self.settings: dict[str, Any] = {}
         self.steps = 0
         # Local archive identity (persisted in the conversations directory).
         self.record_id = ""
@@ -532,8 +534,9 @@ class AgentService:
         archive: ConversationArchive | None = None,
     ) -> None:
         self.store = store
-        self.emit = emit
-        self.get_session = get_session
+        self._chat_sessions: dict[str, str] = {}
+        self.get_session = lambda chat_id: get_session(self._chat_sessions.get(chat_id, chat_id))
+        self.emit = lambda event: emit({**event, "sshSession": self._chat_sessions.get(event.get("session"), event.get("session"))})
         self.archive = archive
         self._conversations: dict[str, Conversation] = {}
         self._lock = threading.RLock()
@@ -547,11 +550,24 @@ class AgentService:
                 self._conversations[session_id] = conv
             return conv
 
+    def create(self, session_id: str) -> dict[str, Any]:
+        if self.get_session(session_id) is None:
+            return {"ok": False, "error": "请先连接服务器"}
+        with self._lock:
+            chat_id = uuid.uuid4().hex
+            self._chat_sessions[chat_id] = session_id
+            self.conversation(chat_id)
+        return {"ok": True, "chatId": chat_id}
+
     def forget(self, session_id: str) -> None:
         with self._lock:
-            conv = self._conversations.pop(session_id, None)
-        if conv is not None:
-            conv.cancel.set()
+            ids = [key for key, value in self._chat_sessions.items() if value == session_id]
+            ids.append(session_id)
+            for chat_id in ids:
+                conv = self._conversations.pop(chat_id, None)
+                if conv is not None:
+                    conv.cancel.set()
+                self._chat_sessions.pop(chat_id, None)
 
     def detach_record(self, conversation_id: str) -> None:
         """Forget the archive id of any live conversation that points at it."""
@@ -663,7 +679,7 @@ class AgentService:
         if session is None:
             return {"ok": False, "error": "请先连接服务器再继续历史对话"}
         conv = self.conversation(session_id)
-        if conv.busy:
+        if conv.busy or conv.loop_lock.locked() or conv.executing:
             return {"ok": False, "error": "AI 正在回复中，请稍候"}
         if conv.pending:
             return {"ok": False, "error": "还有待确认的命令，请先处理"}
@@ -711,12 +727,14 @@ class AgentService:
         if session is None:
             return {"ok": False, "error": "会话不存在，请先连接服务器"}
         conv = self.conversation(session_id)
-        if conv.busy:
+        if conv.busy or conv.loop_lock.locked() or conv.executing:
             return {"ok": False, "error": "AI 正在回复中，请稍候"}
         if conv.pending:
             return {"ok": False, "error": "还有待确认的命令，请先处理"}
 
         conv.cancel.clear()
+        conv.model = dict(self.store.get_model() or {}) or None
+        conv.settings = dict(self.store.settings)
         conv.steps = 0
         if not conv.record_id:
             conv.record_id = uuid.uuid4().hex[:16]
@@ -830,7 +848,7 @@ class AgentService:
             return
 
         self._emit_state(conv, busy=True)
-        max_steps = int(self.store.settings.get("maxAgentSteps", 8))
+        max_steps = int((conv.settings or self.store.settings).get("maxAgentSteps", 8))
         try:
             if not conv.env:
                 conv.env = self._probe_env(session)
@@ -839,7 +857,7 @@ class AgentService:
                     self.emit({"type": "cancelled", "session": session_id})
                     return
                 conv.steps += 1
-                model = self.store.get_model()
+                model = conv.model or self.store.get_model()
                 if model is None:
                     raise LLMError("还没有可用的模型：请到「设置 → AI 模型」为供应商勾选模型")
                 messages = self._api_messages(conv, session)
@@ -848,7 +866,7 @@ class AgentService:
                     messages,
                     on_delta=lambda text: self.emit({"type": "delta", "session": session_id, "text": text}),
                     tools=TOOLS,
-                    timeout=float(self.store.settings.get("commandTimeout", 90)) + 90,
+                    timeout=float((conv.settings or self.store.settings).get("commandTimeout", 90)) + 90,
                     cancel=conv.cancel,
                 )
                 if conv.cancel.is_set():
@@ -935,7 +953,7 @@ class AgentService:
         return messages
 
     def _plan_calls(self, conv: Conversation, tool_calls: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        approval = self.store.settings.get("agentApproval", "confirm")
+        approval = (conv.settings or self.store.settings).get("agentApproval", "confirm")
         auto: list[dict[str, Any]] = []
         pending: list[dict[str, Any]] = []
         for call in tool_calls:
@@ -1096,7 +1114,7 @@ class AgentService:
                 "exitCode": None,
             }
         )
-        timeout = float(self.store.settings.get("commandTimeout", 90))
+        timeout = float((conv.settings or self.store.settings).get("commandTimeout", 90))
         try:
             shell = session.agent_shell()
             result = shell.run(command, timeout=timeout)

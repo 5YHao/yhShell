@@ -24,6 +24,7 @@ exe = EXE(
     pyz, analysis.scripts, [],
     exclude_binaries=True,
     name='yhShell',
+    icon=str(root / 'web' / 'assets' / 'Shell.ico'),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

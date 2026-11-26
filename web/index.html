@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>yhShell</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%235b9dff'/%3E%3Ctext x='16' y='22' font-family='monospace' font-size='16' font-weight='bold' fill='white' text-anchor='middle'%3E%3E_%3C/text%3E%3C/svg%3E">
+<link rel="icon" type="image/png" href="assets/Shell.png">
 <link rel="stylesheet" href="vendor/xterm.css">
 <link rel="stylesheet" href="css/app.css">
 </head>
@@ -14,7 +14,7 @@
   <!-- 自定义标题栏：窗口是无边框的，最小化 / 最大化 / 关闭由前端绘制 -->
   <header id="titlebar">
     <div class="tb-brand">
-      <div class="tb-logo" aria-hidden="true">&gt;_</div>
+      <img class="tb-logo" src="assets/Shell.png" alt="" aria-hidden="true" draggable="false">
       <div class="tb-name">
         <strong>yhShell</strong>
         <span>SSH · AI Agent</span>
@@ -100,7 +100,7 @@
         <section class="terminal-area" id="terminal-area">
           <div class="welcome" id="welcome">
             <div class="welcome-inner">
-              <div class="welcome-logo">&gt;_</div>
+              <img class="welcome-logo" src="assets/Shell.png" alt="yhShell" draggable="false">
               <h2>连接一台服务器，开始工作</h2>
               <p>交互式终端、会话管理与 AI 助手，一个窗口搞定。</p>
               <div class="welcome-actions">
@@ -189,6 +189,8 @@
               </button>
             </div>
           </div>
+
+          <div class="ai-chat-tabs" id="ai-chat-tabs" role="tablist" aria-label="AI 会话"></div>
 
           <div class="ai-approval" id="ai-approval-bar">
             <span class="approval-label">执行策略</span>
@@ -627,7 +629,7 @@
 
         <section class="settings-pane" data-pane="about">
           <div class="about-card">
-            <div class="about-logo">&gt;_</div>
+            <img class="about-logo" src="assets/Shell.png" alt="yhShell" draggable="false">
             <div>
               <h4>yhShell <span class="muted" id="about-version">v0.1.0</span></h4>
               <p>pywebview + xterm.js + paramiko 构建的 SSH 客户端，内置可自定义的 AI Agent。</p>

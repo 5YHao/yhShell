@@ -42,6 +42,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir={#OutputDir}
 OutputBaseFilename=yhShell-Setup-{#AppVersion}-windows-x64
+SetupIconFile={#SourcePath}..\web\assets\Shell.ico
 UninstallDisplayName=yhShell
 UninstallDisplayIcon={app}\yhShell.exe
 WizardStyle=modern

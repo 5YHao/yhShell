@@ -94,6 +94,7 @@ def main() -> int:
         # Private WebView2 profile: never reuse cached JS/CSS after an upgrade,
         # and don't leave a growing browser profile on disk.
         webview.start(
+            icon=_resource_path("web", "assets", "Shell.ico"),
             debug=debug,
             http_server=True,
             private_mode=True,

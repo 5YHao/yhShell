@@ -635,6 +635,7 @@
       return { ok: true, snippets: mergedSnippets() };
     },
     open_folder: async () => ({ ok: true }),
+    agent_create: async () => ({ ok: true, chatId: crypto.randomUUID() }),
     agent_history: async (sessionId) => ({
       ok: true,
       messages: sessionId === sid ? state.history : [],
@@ -796,7 +797,7 @@
   // Deliver realistic event batches without inserting artificial idle/busy
   // boundaries between automatic agent steps.
   window.__yhMockAgentEvents = (events) => {
-    events.forEach((event) => pushEvent({ ...event, session: sid }));
+    events.forEach((event) => pushEvent({ ...event, session: event.session || sid }));
   };
 
   window.pywebview = { api };
