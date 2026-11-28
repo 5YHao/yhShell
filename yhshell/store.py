@@ -237,7 +237,7 @@ class Store:
                     "host": hostname,
                     "port": _as_int(item.get("port"), 22, 1, 65535),
                     "username": _clean(item.get("username"), 80),
-                    "auth": auth if auth in ("password", "key", "agent") else "password",
+                    "auth": auth if auth in ("none", "password", "password_mfa", "key", "key_mfa", "agent") else "password",
                     "password": str(item.get("password") or ""),
                     "keyPath": _clean(item.get("keyPath"), 500),
                     "passphrase": str(item.get("passphrase") or ""),
@@ -740,7 +740,7 @@ class Store:
         if not username:
             raise ValueError("请填写用户名")
         auth = payload.get("auth")
-        if auth not in ("password", "key", "agent"):
+        if auth not in ("none", "password", "password_mfa", "key", "key_mfa", "agent"):
             auth = "password"
 
         with self._lock:
@@ -756,9 +756,9 @@ class Store:
                         "port": _as_int(payload.get("port"), 22, 1, 65535),
                         "username": username,
                         "auth": auth,
-                        "password": security.protect(str(payload.get("password") or "").strip()),
+                        "password": security.protect(str(payload.get("password") or "")),
                         "keyPath": _clean(payload.get("keyPath"), 500),
-                        "passphrase": security.protect(str(payload.get("passphrase") or "").strip()),
+                        "passphrase": security.protect(str(payload.get("passphrase") or "")),
                         "lastUsed": int(payload.get("lastUsed") or 0),
                     }
                 )
@@ -772,9 +772,9 @@ class Store:
                     keyPath=_clean(payload.get("keyPath"), 500),
                 )
                 if isinstance(payload.get("password"), str) and payload["password"]:
-                    existing["password"] = security.protect(payload["password"].strip())
+                    existing["password"] = security.protect(payload["password"])
                 if isinstance(payload.get("passphrase"), str) and payload["passphrase"]:
-                    existing["passphrase"] = security.protect(payload["passphrase"].strip())
+                    existing["passphrase"] = security.protect(payload["passphrase"])
             self.save()
             return host_id
 

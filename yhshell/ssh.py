@@ -82,6 +82,156 @@ def friendly_error(exc: BaseException) -> str:
     return message or exc.__class__.__name__
 
 
+class _MfaAuthHandler(paramiko.auth_handler.AuthOnlyHandler):
+    def send_auth_request(self, username, method, finish_message=None):
+        self.auth_method = method
+        self.username = username
+        message = paramiko.Message()
+        message.add_byte(paramiko.common.cMSG_USERAUTH_REQUEST)
+        message.add_string(username)
+        message.add_string("ssh-connection")
+        message.add_string(method)
+        if finish_message is not None:
+            finish_message(message)
+        self.auth_event = threading.Event()
+        with self.transport.lock:
+            self.transport._send_message(message)
+        return self.wait_for_response(self.auth_event)
+
+
+class _MfaTransport(paramiko.ServiceRequestingTransport):
+    def get_auth_handler(self):
+        return _MfaAuthHandler(self)
+
+
+class _SessionAuth:
+    def __init__(self, session: "Session", pkey: Any) -> None:
+        self.session = session
+        self.pkey = pkey
+
+    def authenticate(self, transport: paramiko.Transport) -> None:
+        self.stage = "开始认证"
+        self.challenge_rounds = 0
+        self.next_methods = []
+        try:
+            self._authenticate(transport)
+        except paramiko.AuthenticationException as exc:
+            allowed = ""
+            if isinstance(exc, paramiko.BadAuthenticationType):
+                methods = [method for method in exc.allowed_types if method in (
+                    "none", "password", "publickey", "keyboard-interactive", "gssapi-with-mic",
+                )]
+                allowed = f"；服务器允许方式：{', '.join(methods) or '无已识别方式'}"
+            raise ValueError(
+                f"认证失败：阶段={self.stage}；交互挑战轮数={self.challenge_rounds}"
+                f"；异常={type(exc).__name__}{allowed}"
+                f"；连接状态={'有效' if transport.is_active() else '已断开'}"
+                f"；上一阶段返回方式={','.join(self.next_methods) or '无'}"
+                f"；原因={self._failure_reason(exc)}"
+                "。此错误不能直接判定密码错误"
+            ) from exc
+
+    @staticmethod
+    def _failure_reason(exc: BaseException) -> str:
+        message = str(exc).lower()
+        if "timeout" in message or "timed out" in message:
+            return "等待认证响应超时"
+        if "eof" in message or "shut down" in message:
+            return "SSH 连接关闭或收到 EOF"
+        if isinstance(exc, paramiko.BadAuthenticationType):
+            return "服务器拒绝该认证方式"
+        return "服务器未接受认证请求（无更多可安全展示的信息）"
+
+    def _authenticate(self, transport: paramiko.Transport) -> None:
+        session = self.session
+        session._transport = transport
+        username = str(session.profile.get("username") or "")
+        auth = session.profile.get("auth")
+        if auth == "none":
+            transport.auth_none(username)
+        else:
+            if auth == "key_mfa":
+                allowed = transport.auth_publickey(username, self.pkey)
+            else:
+                password_pending = True
+
+                def handler(title: str, instructions: str, prompts: list) -> list[str]:
+                    nonlocal password_pending
+                    self.challenge_rounds += 1
+                    self.stage = "处理交互式认证挑战"
+                    answers = [""] * len(prompts)
+                    pending_prompts = []
+                    pending_indexes = []
+                    for index, (text, echo) in enumerate(prompts):
+                        is_password = re.search(r"password|密码|口令", text, re.I)
+                        is_otp = re.search(r"otp|one[\s_-]*time|verification|token|动态|验证码|一次性", text, re.I)
+                        if password_pending and is_password and not is_otp and not echo:
+                            password_pending = False
+                            answers[index] = str(session.profile.get("password") or "")
+                        else:
+                            pending_prompts.append((text, echo))
+                            pending_indexes.append(index)
+                    if pending_prompts:
+                        responses = session._request_auth(title, instructions, pending_prompts)
+                        for index, response in zip(pending_indexes, responses):
+                            answers[index] = response
+                    return answers
+
+                transport.auth_timeout = 180
+                try:
+                    self.stage = "尝试 password 认证"
+                    allowed = transport.auth_password(
+                        username, str(session.profile.get("password") or ""), fallback=False,
+                    )
+                except paramiko.AuthenticationException as exc:
+                    if not transport.is_active():
+                        self.stage = "password 请求失败后 SSH 连接已断开，无法继续键盘交互认证"
+                        raise
+                    if (isinstance(exc, paramiko.BadAuthenticationType)
+                            and "keyboard-interactive" not in exc.allowed_types):
+                        self.stage = "password 请求被拒绝，服务器未允许 keyboard-interactive"
+                        raise
+                    self.stage = "password 请求失败后尝试键盘交互兼容认证"
+                    allowed = transport.auth_interactive(username, handler)
+            self.next_methods = [method for method in (allowed if isinstance(allowed, (list, tuple)) else []) if method in (
+                "none", "password", "publickey", "keyboard-interactive", "gssapi-with-mic",
+            )]
+            if not transport.is_authenticated():
+                if "keyboard-interactive" not in allowed:
+                    raise paramiko.AuthenticationException("服务器未提供交互式二次验证")
+                transport.auth_timeout = 180
+                self.stage = "首要凭据通过后请求 MFA"
+
+                def mfa_handler(title: str, instructions: str, prompts: list) -> list[str]:
+                    self.challenge_rounds += 1
+                    return session._request_auth(title, instructions, prompts)
+
+                transport.auth_interactive(username, mfa_handler)
+        if not transport.is_authenticated():
+            raise paramiko.AuthenticationException("SSH 认证未完成")
+
+
+class _SharedConnection:
+    def __init__(self, client: paramiko.SSHClient) -> None:
+        self.client = client
+        self._lock = threading.Lock()
+        self._references = 1
+
+    def acquire(self) -> None:
+        with self._lock:
+            transport = self.client.get_transport()
+            if (self._references == 0 or transport is None
+                    or not transport.is_active() or not transport.is_authenticated()):
+                raise ValueError("原 SSH 连接已失效，请重新连接并完成认证")
+            self._references += 1
+
+    def release(self) -> None:
+        with self._lock:
+            self._references -= 1
+            if self._references == 0:
+                self.client.close()
+
+
 class Session:
     """One interactive SSH shell."""
 
@@ -97,6 +247,7 @@ class Session:
         self.created_at = time.time()
         self.connected_at = 0.0
 
+        self._connection: _SharedConnection | None = None
         self._client: paramiko.SSHClient | None = None
         self._transport: paramiko.Transport | None = None
         self._channel: paramiko.Channel | None = None
@@ -105,6 +256,9 @@ class Session:
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._closed = threading.Event()
         self._thread: threading.Thread | None = None
+        self._auth_event = threading.Event()
+        self._auth_challenge: dict[str, Any] | None = None
+        self._auth_answers: list[str] | None = None
 
         # The agent shares this PTY: _agent_buf is a copy of the incoming text
         # that TerminalShell waits on, while _out is what xterm.js renders.
@@ -158,7 +312,40 @@ class Session:
                 self._append("\r\n\x1b[90m[连接已关闭]\x1b[0m\r\n")
             self._teardown()
 
+    def reuse_connection(self, source: "Session") -> None:
+        with source._lock:
+            if source.status != STATUS_CONNECTED or source._closed.is_set() or source._connection is None:
+                raise ValueError("只能复制已连接的终端会话")
+            source._connection.acquire()
+            self._connection = source._connection
+            self._client = self._connection.client
+            self._transport = source._transport
+            self.fingerprint = source.fingerprint
+
+    def _open_shell(self, transport: paramiko.Transport) -> None:
+        channel = transport.open_session(timeout=25)
+        with self._lock:
+            if self._closed.is_set():
+                channel.close()
+                raise ValueError("会话已关闭")
+            self._channel = channel
+        channel.get_pty(term="xterm-256color", width=self.cols, height=self.rows)
+        channel.invoke_shell()
+        channel.settimeout(None)
+        with self._lock:
+            if not self._closed.is_set():
+                self.status = STATUS_CONNECTED
+                self.connected_at = time.time()
+
     def _connect(self) -> None:
+        with self._lock:
+            shared = self._connection
+        if shared is not None:
+            transport = shared.client.get_transport()
+            if transport is None or not transport.is_active() or not transport.is_authenticated():
+                raise ValueError("原 SSH 连接已失效，请重新连接并完成认证")
+            self._open_shell(transport)
+            return
         profile = self.profile
         client = paramiko.SSHClient()
         try:
@@ -178,12 +365,16 @@ class Session:
         key_path = str(profile.get("keyPath") or "")
 
         pkey = None
-        if auth == "key":
+        if auth in ("key", "key_mfa"):
             if not key_path:
                 raise ValueError("未配置私钥文件路径")
             pkey = paramiko.PKey.from_path(key_path, passphrase or None)
 
+        self._client = client
+        strategy = _SessionAuth(self, pkey) if auth in ("none", "password_mfa", "key_mfa") else None
         client.connect(
+            auth_strategy=strategy,
+            transport_factory=_MfaTransport if auth in ("password_mfa", "key_mfa") else None,
             hostname=str(profile.get("host") or ""),
             port=int(profile.get("port") or 22),
             username=str(profile.get("username") or ""),
@@ -196,7 +387,11 @@ class Session:
             auth_timeout=25,
             channel_timeout=25,
         )
-        self._client = client
+        with self._lock:
+            if self._closed.is_set():
+                client.close()
+                raise ValueError("会话已关闭")
+            self._connection = _SharedConnection(client)
         transport = client.get_transport()
         if transport is None:
             raise paramiko.SSHException("SSH transport 不可用")
@@ -209,12 +404,7 @@ class Session:
         except Exception:  # noqa: BLE001 - fingerprint is cosmetic
             self.fingerprint = ""
 
-        channel = client.invoke_shell(term="xterm-256color", width=self.cols, height=self.rows)
-        channel.settimeout(None)
-        self._channel = channel
-        with self._lock:
-            self.status = STATUS_CONNECTED
-            self.connected_at = time.time()
+        self._open_shell(transport)
 
     def _read_loop(self) -> None:
         assert self._channel is not None
@@ -422,22 +612,27 @@ class Session:
             self._agent.close()
         except Exception:  # noqa: BLE001
             pass
-        if self._channel is not None:
+        with self._lock:
+            channel, self._channel = self._channel, None
+            connection, self._connection = self._connection, None
+            client, self._client = self._client, None
+            self._transport = None
+        if channel is not None:
             try:
-                self._channel.close()
+                channel.close()
             except Exception:  # noqa: BLE001
                 pass
-            self._channel = None
-        if self._client is not None:
-            try:
-                self._client.close()
-            except Exception:  # noqa: BLE001
-                pass
-            self._client = None
-        self._transport = None
+        try:
+            if connection is not None:
+                connection.release()
+            elif client is not None:
+                client.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     def close(self) -> None:
         self._closed.set()
+        self._auth_event.set()
         with self._lock:
             if self.status not in (STATUS_ERROR, STATUS_CLOSED):
                 self.status = STATUS_CLOSED
@@ -447,21 +642,7 @@ class Session:
                 transfer.cancel()
             except Exception:  # noqa: BLE001
                 pass
-        if self._agent is not None:
-            try:
-                self._agent.close()
-            except Exception:  # noqa: BLE001
-                pass
-        if self._channel is not None:
-            try:
-                self._channel.close()
-            except Exception:  # noqa: BLE001
-                pass
-        if self._client is not None:
-            try:
-                self._client.close()
-            except Exception:  # noqa: BLE001
-                pass
+        self._teardown()
 
     # ------------------------------------------------------------- io
     def drain(self) -> str:
@@ -516,12 +697,51 @@ class Session:
         except Exception:  # noqa: BLE001 - resize races with disconnect
             pass
 
+    def _request_auth(self, title: str, instructions: str, prompts: list) -> list[str]:
+        if not prompts:
+            return []
+        with self._lock:
+            self._auth_event.clear()
+            self._auth_answers = None
+            self._auth_challenge = {
+                "id": uuid.uuid4().hex,
+                "title": str(title or "二次验证"),
+                "instructions": str(instructions or ""),
+                "prompts": [{"text": str(text), "echo": bool(echo)} for text, echo in prompts],
+            }
+        try:
+            if not self._auth_event.wait(180):
+                raise ValueError("二次验证等待超时，请重新连接")
+            with self._lock:
+                if self._closed.is_set() or self._auth_answers is None:
+                    raise ValueError("已取消二次验证")
+                return self._auth_answers
+        finally:
+            with self._lock:
+                self._auth_challenge = None
+                self._auth_answers = None
+
+    def answer_auth(self, challenge_id: str, answers: list[str] | None) -> bool:
+        with self._lock:
+            challenge = self._auth_challenge
+            if not challenge or challenge["id"] != challenge_id or self._auth_event.is_set():
+                return False
+            if answers is not None:
+                if not isinstance(answers, list) or len(answers) != len(challenge["prompts"]):
+                    return False
+                if not all(isinstance(answer, str) for answer in answers):
+                    return False
+                self._auth_answers = list(answers)
+            self._auth_event.set()
+            return True
+
     def info(self) -> dict[str, Any]:
         return {
             "id": self.id,
             "status": self.status,
             "error": self.error,
             "fingerprint": self.fingerprint,
+            "authChallenge": self._auth_challenge,
             "host": self.profile.get("host"),
             "port": self.profile.get("port"),
             "username": self.profile.get("username"),

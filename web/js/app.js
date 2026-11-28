@@ -108,6 +108,7 @@
     pollBusy: false,
     app: {},
     chatTabs: new Map(),
+    lastChatBySession: new Map(),
     chat: {
       sessionId: null,
       busy: false,
@@ -273,6 +274,10 @@
   /* --------------------------------------------------------------- theme */
   function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme === 'light' ? 'light' : 'dark');
+    const toggle = $('#btn-toggle-theme');
+    toggle.title = theme === 'light' ? '切换到深色主题' : '切换到明亮主题';
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.setAttribute('aria-pressed', String(theme === 'light'));
     const termTheme = TERM_THEMES[theme === 'light' ? 'light' : 'dark'];
     state.sessions.forEach((session) => {
       try {
@@ -283,6 +288,27 @@
     call('window_set_theme', theme === 'light' ? 'light' : 'dark');
   }
 
+  async function toggleTheme() {
+    const button = $('#btn-toggle-theme');
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const theme = state.settings.theme === 'light' ? 'dark' : 'light';
+      const res = await call('save_settings', { theme });
+      if (!res.ok) {
+        toast(res.error || '主题保存失败', 'error');
+        return;
+      }
+      state.settings = { ...state.settings, ...res.settings, theme };
+      applyTheme(theme);
+      $('#set-theme').value = theme;
+    } catch (err) {
+      toast('主题切换失败：' + (err.message || err), 'error');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function applyFontSize(size) {
     state.sessions.forEach((session) => {
       try {
@@ -290,6 +316,65 @@
       } catch (_) { /* ignore */ }
     });
     fitActive();
+  }
+
+  function bindAiDivider() {
+    const divider = $('#ai-divider');
+    const panel = $('#ai-panel');
+    const workspace = panel.parentElement;
+    let ratio = null;
+    let pointer = null;
+    try {
+      const saved = Number(localStorage.getItem('yhshell.aiRatio'));
+      if (saved > 0 && saved < 1) ratio = saved;
+    } catch (_) {}
+    const apply = (width) => {
+      const available = workspace.clientWidth - divider.offsetWidth;
+      if (available <= 0) return;
+      const minimum = Math.min(280, available / 2);
+      const maximum = Math.max(minimum, available - Math.min(320, available / 2));
+      const value = Math.max(minimum, Math.min(maximum, width));
+      workspace.style.setProperty('--ai-panel-width', `${value}px`);
+      divider.setAttribute('aria-valuemin', Math.round(minimum / available * 100));
+      divider.setAttribute('aria-valuemax', Math.round(maximum / available * 100));
+      divider.setAttribute('aria-valuenow', Math.round(value / available * 100));
+      fitActive();
+    };
+    const save = () => {
+      ratio = panel.getBoundingClientRect().width / (workspace.clientWidth - divider.offsetWidth);
+      try { localStorage.setItem('yhshell.aiRatio', String(ratio)); } catch (_) {}
+    };
+    divider.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || pointer !== null) return;
+      event.preventDefault();
+      pointer = event.pointerId;
+      divider.setPointerCapture(pointer);
+      workspace.classList.add('ai-resizing');
+    });
+    divider.addEventListener('pointermove', (event) => {
+      if (event.pointerId !== pointer) return;
+      apply(workspace.getBoundingClientRect().right - event.clientX - divider.offsetWidth / 2);
+    });
+    const finish = () => {
+      if (pointer === null) return;
+      pointer = null;
+      workspace.classList.remove('ai-resizing');
+      save();
+      fitActive();
+    };
+    divider.addEventListener('pointerup', finish);
+    divider.addEventListener('pointercancel', finish);
+    divider.addEventListener('lostpointercapture', finish);
+    divider.addEventListener('keydown', (event) => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      event.preventDefault();
+      apply(panel.getBoundingClientRect().width + (event.key === 'ArrowLeft' ? 20 : -20));
+      save();
+    });
+    new ResizeObserver(() => {
+      if (state.collapsed || pointer !== null) return;
+      apply(ratio === null ? panel.getBoundingClientRect().width : ratio * (workspace.clientWidth - divider.offsetWidth));
+    }).observe(workspace);
   }
 
   function restorePanelState() {
@@ -303,7 +388,7 @@
   function setPanelCollapsed(collapsed) {
     state.collapsed = collapsed;
     $('#ai-panel').classList.toggle('collapsed', collapsed);
-    $('#ai-rail').classList.toggle('hidden', !collapsed);
+    updateAiVisibility();
     try {
       localStorage.setItem('yhshell.aiCollapsed', collapsed ? '1' : '0');
     } catch (_) { /* ignore */ }
@@ -363,7 +448,7 @@
       const main = el('div', 'host-card-main');
       const title = el('div', 'host-card-title');
       title.appendChild(el('span', 'host-card-name', host.name || host.host));
-      title.appendChild(el('span', 'tag', host.auth === 'key' ? '私钥' : '密码'));
+      title.appendChild(el('span', 'tag', ({ none: '无认证', password: '密码', password_mfa: '密码 + MFA', key: '密钥', key_mfa: '密钥 + MFA', agent: 'SSH Agent' })[host.auth] || '密码'));
       main.appendChild(title);
       main.appendChild(el('div', 'host-card-sub', `${host.username}@${host.host}:${host.port}`));
       const actions = el('div', 'host-card-actions');
@@ -544,6 +629,11 @@
     term.attachCustomKeyEventHandler((event) => {
       if (topModal()) return false;
       if (event.type !== 'keydown') return true;
+      if (event.key === 'Enter' && (session.reconnecting || ['closed', 'error'].includes(session.status))) {
+        event.preventDefault();
+        if (!event.repeat && !session.reconnecting) reconnectSession(session);
+        return false;
+      }
       if (event.ctrlKey && event.shiftKey && event.code === 'KeyC') {
         copySelection(session);
         return false;
@@ -655,7 +745,15 @@
     if (counter) counter.textContent = String(state.sessions.size);
   }
 
+  function updateAiVisibility() {
+    const connected = activeSession()?.status === 'connected';
+    $('#ai-panel').classList.toggle('hidden', !connected);
+    $('#ai-divider').classList.toggle('hidden', !connected || state.collapsed);
+    $('#ai-rail').classList.toggle('hidden', !connected || !state.collapsed);
+  }
+
   function updateWelcomeVisibility() {
+    updateAiVisibility();
     const has = state.sessions.size > 0;
     $('#welcome').classList.toggle('hidden', has);
     $('#statusbar').classList.toggle('hidden', !has);
@@ -714,6 +812,7 @@
         }
       }
       if (state.activeId === info.id && composerChanged) {
+        updateAiVisibility();
         updateCompositeHint();
         updateComposerState();
       }
@@ -771,6 +870,14 @@
     try { session.term.dispose(); } catch (_) { /* ignore */ }
     session.el.remove();
     state.sessions.delete(sid);
+    state.lastChatBySession.delete(sid);
+    state.chatTabs.forEach((tab, id) => {
+      if (tab.sshSessionId !== sid) return;
+      if (tab.renderTimer) clearTimeout(tab.renderTimer);
+      tab.loadToken += 1;
+      state.chatTabs.delete(id);
+      if (tab !== state.chat) tab.node.remove();
+    });
     updateSessionCount();
     state.transfers.delete(sid);
     state.transferDir = '';
@@ -875,15 +982,39 @@
     hideTerminalMenu();
     const menu = $('#tab-menu');
     menu.dataset.workspace = workspaceMenu ? '1' : '0';
+    $('[data-action="reconnect"]', menu).disabled = !!session.reconnecting;
     const group = state.terminalTabs.get(session.groupId);
     $('[data-action="unsplit"]', menu).textContent = group?.layout ? '取消分屏' : '恢复分屏';
     $('[data-action="close"]', menu).textContent = workspaceMenu ? '关闭标签及所有窗格' : '关闭当前窗格';
     menu.classList.remove('hidden');
     const width = 170;
-    const height = 190;
+    const height = menu.offsetHeight;
     menu.style.left = Math.min(event.clientX, window.innerWidth - width - 8) + 'px';
     menu.style.top = Math.min(event.clientY, window.innerHeight - height - 8) + 'px';
     menu.dataset.sid = session.id;
+  }
+
+  async function reconnectSession(session) {
+    if (session.reconnecting) return;
+    if (session.status === 'connecting') {
+      toast('正在连接，请稍候', 'info');
+      return;
+    }
+    session.reconnecting = true;
+    activateSession(session.id);
+    toast('正在重新连接…', 'info', 2200);
+    try {
+      const res = await call('reconnect_session', session.id, session.term.cols, session.term.rows);
+      if (!res || !res.ok) {
+        toast((res && res.error) || '重新连接失败，请按回车重试', 'error');
+        return;
+      }
+      if (state.sessions.get(session.id) !== session) return;
+      session.closedNotified = false;
+      handleSessions([res.session]);
+    } finally {
+      session.reconnecting = false;
+    }
   }
 
   async function duplicateSession(sid, splitDirection = '') {
@@ -1795,8 +1926,61 @@
     tick();
   }
 
+  let activeAuthChallenge = null;
+  const answeredAuthChallenges = new Set();
+
+  function handleAuthChallenges(sessions) {
+    if (activeAuthChallenge && !sessions.some((session) => session.id === activeAuthChallenge.sessionId
+        && session.authChallenge?.id === activeAuthChallenge.id)) {
+      activeAuthChallenge = null;
+      closeModal('auth-modal');
+    }
+    if (activeAuthChallenge) return;
+    const session = sessions.find((item) => item.authChallenge && !answeredAuthChallenges.has(item.authChallenge.id));
+    if (!session) return;
+    const challenge = session.authChallenge;
+    activeAuthChallenge = { sessionId: session.id, id: challenge.id };
+    $('#auth-title').textContent = `${session.name || session.host} · ${challenge.title || '二次验证'}`;
+    $('#auth-instructions').textContent = challenge.instructions || '请按服务器提示完成验证';
+    $('#auth-error').classList.add('hidden');
+    const fields = $('#auth-fields');
+    fields.replaceChildren();
+    challenge.prompts.forEach((prompt, index) => {
+      const field = el('div', 'field');
+      const label = el('label', '', prompt.text || '验证码');
+      label.htmlFor = `auth-answer-${index}`;
+      const input = el('input');
+      input.id = label.htmlFor;
+      input.type = prompt.echo ? 'text' : 'password';
+      input.autocomplete = 'off';
+      field.append(label, input);
+      fields.appendChild(field);
+    });
+    $('#auth-form').onsubmit = async (event) => {
+      event.preventDefault();
+      const pending = activeAuthChallenge;
+      if (!pending) return;
+      const answers = $$('#auth-fields input').map((input) => input.value);
+      const result = await call('ssh_auth_respond', pending.sessionId, pending.id, answers);
+      if (activeAuthChallenge !== pending) return;
+      if (!result.ok) {
+        $('#auth-error').textContent = result.error || '验证提交失败';
+        $('#auth-error').classList.remove('hidden');
+        return;
+      }
+      answeredAuthChallenges.add(pending.id);
+      activeAuthChallenge = null;
+      fields.replaceChildren();
+      closeModal('auth-modal');
+    };
+    openModal('auth-modal');
+  }
+
   function handlePoll(res) {
-    if (res.sessions) handleSessions(res.sessions);
+    if (res.sessions) {
+      handleSessions(res.sessions);
+      handleAuthChallenges(res.sessions);
+    }
     if (res.output) {
       Object.entries(res.output).forEach(([sid, text]) => {
         const session = state.sessions.get(sid);
@@ -2074,6 +2258,7 @@
     const bar = $('#ai-chat-tabs');
     bar.innerHTML = '';
     state.chatTabs.forEach((tab) => {
+      if (tab.sshSessionId !== state.activeId && !(tab.viewing && tab === state.chat)) return;
       const button = el('button', 'ai-chat-tab');
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-selected', String(tab === state.chat));
@@ -2113,7 +2298,7 @@
           return;
         }
       }
-      const tabs = [...state.chatTabs.values()];
+      const tabs = [...state.chatTabs.values()].filter((item) => item.sshSessionId === state.activeId && !item.viewing);
       const index = tabs.indexOf(tab);
       if (state.chat === tab) {
         const next = tabs[index + 1] || tabs[index - 1];
@@ -2137,7 +2322,12 @@
   }
 
   function activateChatTab(tab) {
-    if (state.chat === tab) return;
+    if (tab.sshSessionId && tab.sshSessionId !== state.activeId && !tab.viewing) return;
+    if (tab.sshSessionId && !tab.viewing) state.lastChatBySession.set(tab.sshSessionId, tab.sessionId);
+    if (state.chat === tab) {
+      renderChatTabs();
+      return;
+    }
     state.chat.draft = $('#ai-input').value;
     state.chat.node = chatContainer();
     const oldNode = $('#chat');
@@ -2158,9 +2348,13 @@
       streamEl: null, streamText: '', renderTimer: null, loadToken: 0,
       toolCards: new Map(), viewing: null };
     state.chatTabs.set(sid, tab);
-    activateChatTab(tab);
-    showChatEmpty(sid ? suggestionsEmpty() : noSessionEmpty());
-    bindSuggestionButtons();
+    const empty = el('div', 'chat-empty');
+    empty.innerHTML = sid ? suggestionsEmpty() : noSessionEmpty();
+    node.appendChild(empty);
+    if (!sshSessionId || sshSessionId === state.activeId) {
+      activateChatTab(tab);
+      bindSuggestionButtons();
+    }
     return tab;
   }
 
@@ -2169,7 +2363,9 @@
       updateComposerState();
       return;
     }
-    const existing = [...state.chatTabs.values()].find((tab) => tab.sshSessionId === sid && !tab.viewing);
+    const remembered = state.chatTabs.get(state.lastChatBySession.get(sid));
+    const existing = remembered && remembered.sshSessionId === sid && !remembered.viewing
+      ? remembered : [...state.chatTabs.values()].find((tab) => tab.sshSessionId === sid && !tab.viewing);
     if (existing) activateChatTab(existing);
     else {
       const tab = makeChatTab(sid, sid);
@@ -2183,6 +2379,7 @@
       toast(res.error || '创建会话失败', 'error');
       return null;
     }
+    if (!state.sessions.has(session.id)) return null;
     return makeChatTab(res.chatId, session.id, title);
   }
 
@@ -3221,6 +3418,13 @@
   }
 
   function closeModal(id) {
+    if (id === 'auth-modal' && activeAuthChallenge) {
+      const pending = activeAuthChallenge;
+      activeAuthChallenge = null;
+      answeredAuthChallenges.add(pending.id);
+      call('ssh_auth_respond', pending.sessionId, pending.id, null);
+    }
+    if (id === 'auth-modal') $('#auth-fields').replaceChildren();
     const node = document.getElementById(id);
     if (!node || node.classList.contains('hidden')) return;
     const wasTop = topModal() === node;
@@ -3273,8 +3477,11 @@
       button.classList.toggle('active', button.dataset.value === auth);
     });
     $$('#host-form .auth-panel').forEach((panel) => {
-      panel.classList.toggle('hidden', panel.dataset.auth !== auth);
+      panel.classList.toggle('hidden', panel.dataset.auth !== auth.replace('_mfa', ''));
     });
+    $$('#host-auth button').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.value === auth)));
+    $('#host-auth').dataset.value = auth;
+    $('#host-mfa-hint').classList.toggle('hidden', !auth.endsWith('_mfa'));
   }
 
   function openHostModal(host) {
@@ -3311,7 +3518,7 @@
     error.classList.add('hidden');
     const hostId = $('#host-id').value;
     const activeAuth = $('#host-auth button.active');
-    const auth = activeAuth ? activeAuth.dataset.value : 'password';
+    const auth = activeAuth ? activeAuth.dataset.value : ($('#host-auth').dataset.value || 'password');
     const payload = {
       id: hostId || undefined,
       name: $('#host-name').value.trim(),
@@ -3328,12 +3535,13 @@
       error.classList.remove('hidden');
       return;
     }
-    if (!hostId && auth === 'password' && !payload.password) {
-      error.textContent = '请填写登录密码（或选择私钥 / SSH Agent 认证）';
+    const existingHost = state.hosts.find((host) => host.id === hostId);
+    if (['password', 'password_mfa'].includes(auth) && !payload.password && !existingHost?.hasPassword) {
+      error.textContent = '请填写登录密码';
       error.classList.remove('hidden');
       return;
     }
-    if (auth === 'key' && !payload.keyPath) {
+    if (['key', 'key_mfa'].includes(auth) && !payload.keyPath) {
       error.textContent = '请选择私钥文件';
       error.classList.remove('hidden');
       return;
@@ -4095,9 +4303,23 @@
     refreshWindowState();
   }
 
+  function bindTabWheelScroll(target, scroller = target) {
+    target.addEventListener('wheel', (event) => {
+      if (event.ctrlKey || scroller.scrollWidth <= scroller.clientWidth) return;
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (!delta) return;
+      const scale = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? scroller.clientWidth : 1;
+      event.preventDefault();
+      scroller.scrollLeft += delta * scale;
+    }, { passive: false });
+  }
+
   /* ------------------------------------------------------------- bindings */
   function bindUI() {
     bindWindowChrome();
+    bindAiDivider();
+    bindTabWheelScroll($('#tabbar'), $('#tabs'));
+    bindTabWheelScroll($('#ai-chat-tabs'));
     $('#btn-new-host').addEventListener('click', () => openHostModal(null));
     $('#side-nav').addEventListener('click', (event) => {
       const item = event.target.closest('.menu-item');
@@ -4145,6 +4367,7 @@
         if (button.dataset.pane === 'about') refreshUpdateStatus();
       });
     });
+    $('#btn-toggle-theme').addEventListener('click', toggleTheme);
     $('#btn-save-settings').addEventListener('click', saveSettings);
     $('#btn-check-updates').addEventListener('click', checkUpdates);
     $('#set-update-auto').addEventListener('change', saveUpdateAutoCheck);
@@ -4243,6 +4466,7 @@
         const groupMenu = $('#tab-menu').dataset.workspace === '1';
         const targetSession = state.sessions.get(sid);
         if (action === 'duplicate') await duplicateSession(sid);
+        else if (action === 'reconnect') await reconnectSession(targetSession);
         else if (action === 'split-right') await duplicateSession(sid, 'right');
         else if (action === 'split-down') await duplicateSession(sid, 'down');
         else if (action === 'unsplit') { activateSession(sid); clearSplit(); }

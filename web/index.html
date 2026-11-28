@@ -22,6 +22,9 @@
     </div>
     <div class="tb-drag"></div>
     <div class="tb-controls">
+      <button type="button" class="tb-btn" id="btn-toggle-theme" title="切换到明亮主题" aria-label="切换到明亮主题" aria-pressed="false">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M8 1v1M8 14v1M1 8h1M14 8h1M3 3l.8.8M12.2 12.2l.8.8M3 13l.8-.8M12.2 3.8l.8-.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+      </button>
       <button type="button" class="tb-btn" id="btn-win-min" title="最小化" aria-label="最小化">
         <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.6 6h6.8" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>
       </button>
@@ -169,6 +172,7 @@
           </div>
         </section>
 
+        <div id="ai-divider" class="ai-divider" role="separator" aria-label="调整终端与 AI 助手占比" aria-orientation="vertical" aria-controls="terminal-area ai-panel" tabindex="0"></div>
         <aside class="ai-panel" id="ai-panel">
           <div class="ai-head">
             <div class="ai-title">
@@ -359,6 +363,7 @@
   <div class="toasts" id="toasts"></div>
   <div class="context-menu hidden" id="tab-menu" role="menu" aria-label="终端标签菜单">
     <button role="menuitem" data-action="duplicate">复制新会话</button>
+    <button role="menuitem" data-action="reconnect">重新连接</button>
     <button role="menuitem" data-action="split-right">左右分屏</button>
     <button role="menuitem" data-action="split-down">上下分屏</button>
     <button role="menuitem" data-action="unsplit">取消分屏</button>
@@ -415,10 +420,14 @@
       </div>
       <div class="field">
         <label>认证方式</label>
-        <div class="segmented" id="host-auth">
-          <button type="button" data-value="password" class="active">密码</button>
-          <button type="button" data-value="key">私钥</button>
+        <div class="auth-options" id="host-auth" role="group" aria-label="认证方式">
+          <button type="button" data-value="none"><span class="auth-icon" aria-hidden="true">⌁</span><span><strong>无认证</strong><small>适用于允许 SSH none 认证的临时环境</small></span></button>
+          <button type="button" data-value="password" class="active"><span class="auth-icon" aria-hidden="true">▣</span><span><strong>密码</strong><small>普通 SSH 密码登录</small></span></button>
+          <button type="button" data-value="password_mfa"><span class="auth-icon" aria-hidden="true">◇</span><span><strong>密码 + MFA</strong><small>先使用密码，再输入动态码/二次验证</small></span></button>
+          <button type="button" data-value="key"><span class="auth-icon" aria-hidden="true">⌁</span><span><strong>密钥</strong><small>使用私钥登录</small></span></button>
+          <button type="button" data-value="key_mfa"><span class="auth-icon" aria-hidden="true">◇</span><span><strong>密钥 + MFA</strong><small>密钥通过后继续动态码/二次验证</small></span></button>
         </div>
+        <p class="field-hint hidden" id="host-mfa-hint">连接时按服务器提示完成二次验证，动态码不会保存。</p>
       </div>
       <div class="field auth-panel" data-auth="password">
         <label for="host-password">密码</label>
@@ -451,6 +460,18 @@
         <button type="button" class="btn ghost" data-close="host-modal">取消</button>
         <button type="submit" class="btn primary" id="host-connect">连接</button>
       </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-backdrop hidden" id="auth-modal">
+  <div class="modal host-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="modal-head"><h3 id="auth-title">二次验证</h3><button type="button" class="ghost-btn" data-close="auth-modal">取消</button></div>
+    <form id="auth-form" autocomplete="off">
+      <p id="auth-instructions" class="field-hint"></p>
+      <div id="auth-fields"></div>
+      <p id="auth-error" class="form-error hidden"></p>
+      <div class="modal-actions"><button type="submit" class="btn primary">验证</button></div>
     </form>
   </div>
 </div>

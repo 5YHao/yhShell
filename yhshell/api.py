@@ -228,7 +228,7 @@ class Api:
                 "host": host,
                 "port": int(raw.get("port") or 22),
                 "username": username,
-                "auth": raw.get("auth") if raw.get("auth") in ("password", "key", "agent") else "password",
+                "auth": raw.get("auth") if raw.get("auth") in ("none", "password", "password_mfa", "key", "key_mfa", "agent") else "password",
                 "keyPath": str(raw.get("keyPath") or ""),
                 "password": str(raw.get("password") or ""),
                 "passphrase": str(raw.get("passphrase") or ""),
@@ -254,19 +254,55 @@ class Api:
         return {"ok": True, "session": session.info(), "hosts": self._store.public_state()["hosts"]}
 
     @_guard
+    def reconnect_session(self, session_id: str, cols: int = 120, rows: int = 32) -> dict[str, Any]:
+        with self._lock:
+            source = self._sessions.get(str(session_id))
+            if source is None:
+                return {"ok": False, "error": "会话不存在"}
+            if source.status == "connecting":
+                return {"ok": False, "error": "正在连接，请稍候"}
+            session = Session(copy.deepcopy(source.profile), cols=int(cols or 120),
+                              rows=int(rows or 32), settings_provider=self._transfer_settings)
+            session.id = source.id
+            source.close()
+            self._sessions[session.id] = session
+            try:
+                session.start()
+            except Exception:
+                self._sessions[source.id] = source
+                session.close()
+                raise
+        return {"ok": True, "session": session.info()}
+
+    @_guard
     def duplicate_session(self, session_id: str, cols: int = 120, rows: int = 32) -> dict[str, Any]:
         source = self._get_session(str(session_id))
         if source is None:
             return {"ok": False, "error": "会话不存在"}
-        # Reuse the live credentials, including secrets never saved to the store.
-        # Only session.info(), never the private profile, crosses the UI bridge.
         profile = copy.deepcopy(source.profile)
         session = Session(profile, cols=int(cols or 120), rows=int(rows or 32),
                           settings_provider=self._transfer_settings)
+        session.reuse_connection(source)
         with self._lock:
             self._sessions[session.id] = session
-        session.start()
+        try:
+            session.start()
+        except Exception:
+            with self._lock:
+                self._sessions.pop(session.id, None)
+            session.close()
+            raise
         return {"ok": True, "session": session.info(), "hosts": self._store.public_state()["hosts"]}
+
+    @_guard
+    def ssh_auth_respond(self, session_id: str, challenge_id: str,
+                         answers: list[str] | None = None) -> dict[str, Any]:
+        session = self._get_session(str(session_id))
+        if session is None:
+            return {"ok": False, "error": "会话不存在"}
+        if not session.answer_auth(str(challenge_id), answers):
+            return {"ok": False, "error": "验证请求已过期或响应无效"}
+        return {"ok": True}
 
     @_guard
     def disconnect(self, session_id: str) -> dict[str, Any]:

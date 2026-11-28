@@ -767,6 +767,19 @@ async function main() {
   await sleep(200);
   await page.click('#settings-modal [data-close="settings-modal"]');
 
+  for (const theme of ['light', 'dark']) {
+    await page.click('#btn-toggle-theme');
+    await page.waitForFunction((expected) => (
+      document.documentElement.dataset.theme === expected
+      && document.querySelector('#set-theme').value === expected
+      && document.querySelector('#btn-toggle-theme').getAttribute('aria-pressed') === String(expected === 'light')
+      && !document.querySelector('#btn-toggle-theme').disabled
+    ), { timeout: 3000 }, theme);
+    await page.click('#btn-settings');
+    await page.waitForFunction((expected) => document.querySelector('#set-theme').value === expected, {}, theme);
+    await page.click('#settings-modal [data-close="settings-modal"]');
+  }
+
   await page.click('#side-nav .menu-item[data-view="hosts"]');
   await page.waitForFunction("!document.querySelector('#view-hosts').classList.contains('hidden')", {
     timeout: 3000,

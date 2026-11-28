@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from yhshell.api import Api
-from yhshell.ssh import Session
+from yhshell.ssh import Session, _SharedConnection
 from yhshell.store import Store
 
 
@@ -42,7 +42,12 @@ class SessionDuplicateTests(unittest.TestCase):
             "passphrase": "unsaved-passphrase-secret",
         }})
         self.assertTrue(result["ok"], result)
-        return self.api._sessions[result["session"]["id"]]
+        session = self.api._sessions[result["session"]["id"]]
+        session.status = "connected"
+        session._client = Mock()
+        session._transport = session._client.get_transport.return_value
+        session._connection = _SharedConnection(session._client)
+        return session
 
     def test_unsaved_credentials_retained_without_host_store_lookup(self) -> None:
         for auth in ("password", "key", "agent"):
@@ -119,6 +124,107 @@ class SessionDuplicateTests(unittest.TestCase):
         self.assertEqual(source.drain(), "source output")
         source.start.assert_called_once_with()
         duplicate.start.assert_called_once_with()
+
+    def test_duplicate_opens_channel_without_authentication_and_survives_source_close(self):
+        source = self._connect("password_mfa")
+        client = source._client
+        transport = source._transport
+        result = self.api.duplicate_session(source.id)
+        self.assertTrue(result["ok"], result)
+        duplicate = self.api._sessions[result["session"]["id"]]
+        source.close()
+        source._teardown()
+        client.close.assert_not_called()
+        with patch("paramiko.SSHClient", side_effect=AssertionError("must not reconnect")), patch.object(
+            duplicate, "_request_auth", side_effect=AssertionError("must not request MFA"),
+        ):
+            duplicate._connect()
+        self.assertEqual(duplicate.status, "connected")
+        transport.open_session.assert_called_once_with(timeout=25)
+        channel = transport.open_session.return_value
+        channel.get_pty.assert_called_once_with(term="xterm-256color", width=120, height=32)
+        channel.invoke_shell.assert_called_once_with()
+        duplicate.close()
+        duplicate._teardown()
+        client.close.assert_called_once_with()
+
+    def test_failed_duplicate_channel_does_not_close_source_connection(self):
+        source = self._connect("key_mfa")
+        client = source._client
+        source._transport.open_session.side_effect = RuntimeError("server session limit")
+        result = self.api.duplicate_session(source.id)
+        duplicate = self.api._sessions[result["session"]["id"]]
+        duplicate._run()
+        self.assertEqual(duplicate.status, "error")
+        client.close.assert_not_called()
+        self.assertFalse(source._closed.is_set())
+        source.close()
+        client.close.assert_called_once_with()
+
+    def test_disconnected_source_cannot_be_duplicated(self):
+        source = self._connect()
+        source.close()
+        result = self.api.duplicate_session(source.id)
+        self.assertFalse(result["ok"])
+        self.assertIn("已连接", result["error"])
+
+    def test_reconnect_retains_id_and_private_profile_with_fresh_connection(self) -> None:
+        for status in ("closed", "error"):
+            with self.subTest(status=status):
+                source = self._connect("password_mfa")
+                source.close()
+                source.status = status
+                result = self.api.reconnect_session(source.id, 160, 48)
+                self.assertTrue(result["ok"], result)
+                session = self.api._sessions[source.id]
+                self.assertIsNot(session, source)
+                self.assertEqual(session.id, source.id)
+                self.assertEqual(session.profile, source.profile)
+                self.assertIsNot(session.profile, source.profile)
+                self.assertIsNone(session._connection)
+                self.assertEqual((session.cols, session.rows), (160, 48))
+                self.assertEqual(session.status, "connecting")
+                session.start.assert_called_once_with()
+                self.assertNotIn(source.profile["password"], json.dumps(result))
+                self.assertNotIn(source.profile["passphrase"], json.dumps(result))
+                self.assertFalse(self.api.reconnect_session(source.id)["ok"])
+
+    def test_reconnect_connected_session_opens_fresh_connection(self) -> None:
+        source = self._connect()
+        result = self.api.reconnect_session(source.id)
+        self.assertTrue(result["ok"], result)
+        session = self.api._sessions[source.id]
+        self.assertIsNot(session, source)
+        self.assertTrue(source._closed.is_set())
+        self.assertIsNone(session._connection)
+        self.assertEqual(session.profile, source.profile)
+        session.start.assert_called_once_with()
+
+    def test_reconnect_missing_or_connecting_session_is_rejected(self) -> None:
+        self.assertEqual(self.api.reconnect_session("missing"),
+                         {"ok": False, "error": "会话不存在"})
+        source = self._connect()
+        source.status = "connecting"
+        self.assertFalse(self.api.reconnect_session(source.id)["ok"])
+        self.assertIs(self.api._sessions[source.id], source)
+        self.assertFalse(source._closed.is_set())
+
+    def test_reconnect_start_failure_restores_source_for_retry(self) -> None:
+        source = self._connect()
+        source.close()
+        create = self._new_session
+
+        def fail_start(*args, **kwargs):
+            session = create(*args, **kwargs)
+            session.start.side_effect = RuntimeError("start failed")
+            return session
+
+        self.session_class.side_effect = fail_start
+        result = self.api.reconnect_session(source.id)
+        self.assertFalse(result["ok"])
+        self.assertIs(self.api._sessions[source.id], source)
+        self.session_class.side_effect = create
+        self.assertTrue(self.api.reconnect_session(source.id)["ok"])
 
     def test_missing_source_returns_clean_error_without_creating_session(self) -> None:
         result = self.api.duplicate_session("missing-session")

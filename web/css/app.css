@@ -895,9 +895,21 @@ kbd {
 }
 
 /* --------------------------------------------------------------- AI panel */
+.ai-divider {
+  flex: 0 0 6px;
+  cursor: col-resize;
+  touch-action: none;
+  background: var(--border-soft);
+}
+.ai-divider:hover, .ai-divider:focus-visible, .ai-resizing .ai-divider {
+  background: var(--accent);
+}
+.ai-resizing { cursor: col-resize; user-select: none; }
+.ai-resizing .terminal-area { pointer-events: none; }
+.ai-resizing .ai-panel { transition: none; }
 .ai-panel {
-  width: 388px;
-  flex: 0 0 388px;
+  width: var(--ai-panel-width, 388px);
+  flex: 0 0 var(--ai-panel-width, 388px);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -937,15 +949,26 @@ kbd {
 .approval-label { letter-spacing: 0.5px; }
 .ai-approval select {
   flex: 1;
-  background: transparent;
-  border: 1px solid transparent;
+  min-width: 0;
+  min-height: 32px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
   border-radius: 6px;
-  color: var(--muted);
-  font-size: 11px;
-  padding: 3px 4px;
-  outline: none;
+  color: var(--text-strong);
+  font-size: 12px;
+  padding: 6px 8px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
-.ai-approval select:hover { border-color: var(--border); }
+.ai-approval select:hover {
+  background: color-mix(in srgb, var(--accent) 20%, var(--bg-elev));
+  border-color: var(--accent);
+}
+.ai-approval select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ai-approval select option { background: var(--bg-elev); color: var(--text); }
 
 .chat {
   flex: 1;
@@ -1382,7 +1405,16 @@ kbd {
 }
 @keyframes pop { from { transform: translateY(8px) scale(0.985); opacity: 0; } to { transform: none; opacity: 1; } }
 
-.host-modal { width: 486px; }
+.host-modal { width: 700px; }
+.auth-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.auth-options button { display: flex; align-items: center; gap: 10px; padding: 13px; text-align: left; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-input); color: var(--muted); }
+.auth-options button > span:last-child { min-width: 0; }
+.auth-options strong { display: block; font-size: 13px; }
+.auth-options small { display: block; margin-top: 4px; font-size: 11px; line-height: 1.5; color: var(--muted-dim); }
+.auth-options .auth-icon { display: grid; place-items: center; width: 34px; height: 34px; flex-shrink: 0; border-radius: 8px; background: var(--bg-elev-2); font-size: 21px; }
+.auth-options button.active { border-color: var(--accent); background: rgba(110, 100, 255, 0.12); color: var(--accent); }
+.auth-options button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 560px) { .auth-options { grid-template-columns: 1fr; } }
 .settings-modal { width: 760px; height: min(640px, calc(100vh - 48px)); padding: 0; display: flex; flex-direction: column; }
 .confirm-modal { width: 380px; }
 .confirm-modal h3 { margin: 0 0 8px; font-size: 15px; }
@@ -1710,11 +1742,12 @@ kbd {
   border-radius: 6px;
   font-size: 12px;
 }
-.context-menu button:hover { background: rgba(91, 157, 255, 0.12); color: var(--accent); }
+.context-menu button:not(:disabled):hover { background: rgba(91, 157, 255, 0.12); color: var(--accent); }
+.context-menu button:disabled { opacity: .45; cursor: not-allowed; }
 
 @media (max-width: 1180px) {
   #app { grid-template-columns: 218px minmax(0, 1fr); }
-  .ai-panel { width: 344px; flex-basis: 344px; }
+  .ai-panel { width: var(--ai-panel-width, 344px); flex-basis: var(--ai-panel-width, 344px); }
 }
 
 /* ------------------------------------------------------------ small fixes */
