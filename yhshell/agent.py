@@ -359,10 +359,8 @@ def test_model(model: dict[str, Any]) -> dict[str, Any]:
 def split_stages(command: str) -> list[tuple[str, str]]:
     """Split ``command`` into ``(operator, stage)`` pairs.
 
-    Unquoted ``|``, ``&&`` and ``||`` are the separators; the first pair has an
-    empty operator.  Quotes and backslashes are respected, so ``grep -E "a|b"``
-    stays one stage, and ``;`` is deliberately *not* a separator: a semicolon
-    chain still asks for confirmation.
+    Unquoted ``|``, ``&&``, ``||`` and ``;`` are separators; the first pair has
+    an empty operator. Quotes and backslashes keep literal operators in a stage.
     """
     stages: list[tuple[str, str]] = []
     current: list[str] = []
@@ -401,9 +399,9 @@ def split_stages(command: str) -> list[tuple[str, str]]:
             current = []
             index += 2
             continue
-        if char == "|":
+        if char in ("|", ";"):
             stages.append((operator, "".join(current)))
-            operator = "|"
+            operator = char
             current = []
             index += 1
             continue
@@ -416,6 +414,12 @@ def split_stages(command: str) -> list[tuple[str, str]]:
 def _launcher_reason(head: str, text: str) -> str:
     if head == "env" and len(text.split()) > 1:
         return "`env` 可启动其他程序"
+    if head == "find" and re.search(r"\s-(delete|fprint\w*|fprintf)\b", text):
+        return "`find` 参数可能删除或写入文件"
+    if head == "sort" and re.search(r"(?:\s-[^-\s]*o|--output(?:=|\s|$))", text):
+        return "`sort` 输出参数可写入文件"
+    if head == "awk" and re.search(r"[|>]", text):
+        return "`awk` 程序可能执行命令或写入文件"
     for command, pattern, reason in LAUNCHER_GUARDS:
         if head != command:
             continue
@@ -424,20 +428,58 @@ def _launcher_reason(head: str, text: str) -> str:
     return ""
 
 
+def _shell_syntax_reason(text: str) -> str:
+    quote = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in "\r\n":
+            return "含换行"
+        if quote == "'":
+            if char == "'":
+                quote = ""
+        elif char == "\\":
+            if index + 1 >= len(text):
+                return "转义不完整"
+            following = text[index + 1]
+            if following in "\r\n":
+                return "含换行"
+            if not quote and following not in ";|&<> ":
+                return "含需确认的转义语法"
+            index += 1
+        elif char == "`":
+            return UNSAFE_TOKEN_REASONS["`"]
+        elif char == "$":
+            if text[index:index + 2] == "$(":
+                return UNSAFE_TOKEN_REASONS["$("]
+            return "含变量或 shell 展开，需确认实际参数"
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in ("'", '"'):
+            quote = char
+        elif char in ";|&<>":
+            return UNSAFE_TOKEN_REASONS[char]
+        elif char in "(){}#":
+            return "含复杂 shell 语法"
+        index += 1
+    return "引号未闭合" if quote else ""
+
+
 def _stage_safety(stage: str) -> tuple[bool, str]:
-    """Check one pipeline stage: no metacharacters, and a read-only prefix."""
+    """Check shell syntax and the read-only prefix of a single stage."""
     text = stage.strip()
     if not text:
         return False, "命令为空"
-    for token in UNSAFE_TOKENS:
-        if token in text:
-            return False, UNSAFE_TOKEN_REASONS.get(token, f"含 {token}")
+    reason = _launcher_reason(text.split()[0].lower(), text)
+    if reason:
+        return False, reason
+    reason = _shell_syntax_reason(text)
+    if reason:
+        return False, reason
     lowered = text.lower()
     if not any(lowered == prefix or lowered.startswith(prefix + " ") for prefix in SAFE_PREFIXES):
         return False, f"`{text.split()[0]}` 不在只读白名单"
-    reason = _launcher_reason(lowered.split()[0], text)
-    if reason:
-        return False, reason
     return True, ""
 
 
@@ -848,7 +890,7 @@ class AgentService:
             return
 
         self._emit_state(conv, busy=True)
-        max_steps = int((conv.settings or self.store.settings).get("maxAgentSteps", 8))
+        max_steps = int((conv.settings or self.store.settings).get("maxAgentSteps", 30))
         try:
             if not conv.env:
                 conv.env = self._probe_env(session)

@@ -39,7 +39,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "theme": "dark",
     "agentApproval": "confirm",  # confirm | safe | auto
     "commandTimeout": 90,
-    "maxAgentSteps": 8,
+    "maxAgentSteps": 30,
     "copyOnSelect": False,
     "terminalHighlight": True,
     "terminalHighlightRules": {"error": True, "warning": True, "success": True, "address": True},
@@ -201,7 +201,7 @@ class Store:
         approval = incoming_settings.get("agentApproval")
         settings["agentApproval"] = approval if approval in ("confirm", "safe", "auto") else "confirm"
         settings["commandTimeout"] = _as_int(incoming_settings.get("commandTimeout"), 90, 10, 900)
-        settings["maxAgentSteps"] = _as_int(incoming_settings.get("maxAgentSteps"), 8, 1, 30)
+        settings["maxAgentSteps"] = _as_int(incoming_settings.get("maxAgentSteps"), 30, 1, 30)
         settings["copyOnSelect"] = bool(incoming_settings.get("copyOnSelect", False))
         highlight = incoming_settings.get("terminalHighlight")
         if isinstance(highlight, bool):

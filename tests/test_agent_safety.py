@@ -22,8 +22,8 @@ class SplitStagesTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(len(split_stages(command)), 1)
 
-    def test_semicolon_is_not_a_separator(self) -> None:
-        self.assertEqual(len(split_stages("df -h; free -m")), 1)
+    def test_semicolon_is_a_separator(self) -> None:
+        self.assertEqual(split_stages("df -h; free -m"), [("", "df -h"), (";", " free -m")])
 
 
 class SafeCommandTests(unittest.TestCase):
@@ -90,10 +90,8 @@ class SafeCommandTests(unittest.TestCase):
 
     def test_remaining_metacharacters_need_confirmation(self) -> None:
         cases = {
-            "grep 'a && b' file": "含 &&",
-            "grep 'a || b' file": "含 ||",
             "echo hi > /tmp/x": "含重定向 >",
-            "cat file; id": "含分号 ;",
+            "cat file; sh": "不在只读白名单",
             "echo `id`": "含反引号 `",
             "echo $(id)": "含 $( )",
             "ps &": "含后台符号 &",
@@ -106,12 +104,27 @@ class SafeCommandTests(unittest.TestCase):
                 self.assertFalse(safe)
                 self.assertIn(expected, reason)
 
-    def test_unquoted_alternation_inside_a_stage_is_not_safe(self) -> None:
-        # The pattern's `|` is literal for grep, but we stay conservative: any
-        # metacharacter left in a stage still needs a click.
-        safe, reason = command_safety('ps aux | grep -E "java|nginx"')
-        self.assertFalse(safe)
-        self.assertIn("管道第 2 段", reason)
+    def test_literal_operators_and_read_only_semicolon_chains_are_safe(self) -> None:
+        for command in (
+            'ps aux | grep -E "java|nginx"',
+            "grep 'a && b' file", "grep 'a || b; c > d' file",
+            "df -h; free -m", "pwd; ls | head", "cat file; id",
+            r"grep a\|b file", "echo '$(id)'", "echo '`id`'",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(command_safety(command), (True, ""))
+
+    def test_expansions_malformed_syntax_and_write_options_need_confirmation(self) -> None:
+        for command in (
+            'echo "$(id)"', 'echo "`id`"', 'echo "$SHELL"',
+            "ls;; pwd", "ls;& pwd", "ls;", "ls # comment; pwd",
+            'grep "unfinished', "ls \\", "echo ${SHELL}",
+            "find . -delete", "find . -fprint result", "sort -o result file",
+            "sort --output=result file", "awk '{print >\"result\"}' file",
+            "awk '{print |\"sh\"}' file",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(is_safe_command(command))
 
     def test_empty_stage_is_rejected(self) -> None:
         self.assertFalse(is_safe_command("ls | | head"))

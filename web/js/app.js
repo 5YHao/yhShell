@@ -76,7 +76,7 @@
       theme: 'dark',
       agentApproval: 'confirm',
       commandTimeout: 90,
-      maxAgentSteps: 8,
+      maxAgentSteps: 30,
       copyOnSelect: false,
       terminalHighlight: true,
       terminalHighlightRules: { error: true, warning: true, success: true, address: true },
@@ -3774,7 +3774,7 @@
     $('#set-fontsize').value = settings.fontSize || 13;
     $('#set-approval').value = settings.agentApproval || 'confirm';
     $('#set-timeout').value = settings.commandTimeout || 90;
-    $('#set-steps').value = settings.maxAgentSteps || 8;
+    $('#set-steps').value = settings.maxAgentSteps || 30;
     $('#set-copyonselect').checked = Boolean(settings.copyOnSelect);
     $('#set-terminal-highlight').checked = settings.terminalHighlight !== false;
     $$('[data-highlight-rule]').forEach((input) => {
@@ -3861,7 +3861,7 @@
       fontSize: Number($('#set-fontsize').value || 13),
       agentApproval: $('#set-approval').value,
       commandTimeout: Number($('#set-timeout').value || 90),
-      maxAgentSteps: Number($('#set-steps').value || 8),
+      maxAgentSteps: Number($('#set-steps').value || 30),
       copyOnSelect: $('#set-copyonselect').checked,
       terminalHighlight: $('#set-terminal-highlight').checked,
       terminalHighlightRules: Object.fromEntries($$('[data-highlight-rule]').map((input) => [input.dataset.highlightRule, input.checked])),
@@ -4321,9 +4321,19 @@
     bindTabWheelScroll($('#tabbar'), $('#tabs'));
     bindTabWheelScroll($('#ai-chat-tabs'));
     $('#btn-new-host').addEventListener('click', () => openHostModal(null));
-    $('#side-nav').addEventListener('click', (event) => {
+    $('#side-nav').addEventListener('click', async (event) => {
       const item = event.target.closest('.menu-item');
-      if (!item) return;
+      if (!item || item.disabled) return;
+      if (item.dataset.action === 'open-hosts') {
+        item.disabled = true;
+        try {
+          const res = await call('open_hosts_file');
+          if (!res.ok) toast(res.error || '无法打开 hosts 文件', 'error');
+        } finally {
+          item.disabled = false;
+        }
+        return;
+      }
       setView(item.dataset.view);
     });
     $('#btn-welcome-new').addEventListener('click', () => openHostModal(null));

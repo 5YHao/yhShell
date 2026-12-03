@@ -732,6 +732,19 @@ class Api:
         return {"ok": True, "path": result[0]}
 
     @_guard
+    def open_hosts_file(self) -> dict[str, Any]:
+        if sys.platform != "win32":
+            return {"ok": False, "error": "此功能仅支持 Windows"}
+        import subprocess
+
+        system_root = os.environ.get("SystemRoot", r"C:\Windows")
+        path = os.path.join(system_root, "System32", "drivers", "etc", "hosts")
+        if not os.path.isfile(path):
+            return {"ok": False, "error": f"hosts 文件不存在：{path}"}
+        subprocess.Popen([os.path.join(system_root, "System32", "notepad.exe"), path])
+        return {"ok": True, "path": path}
+
+    @_guard
     def open_config_dir(self) -> dict[str, Any]:
         path = self._store.directory
         os.makedirs(path, exist_ok=True)
