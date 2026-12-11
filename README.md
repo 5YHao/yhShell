@@ -234,6 +234,8 @@ node tests/test_updates_ui.mjs
 | --- | --- |
 | `Ctrl+Shift+T` | 新建连接 |
 | `Ctrl+Shift+W` | 关闭当前会话 |
+| `Ctrl+C` | 终端有选中内容时复制，否则发送中断信号 |
+| `Ctrl+V` | 粘贴到终端 |
 | `Ctrl+Shift+C` | 复制终端选中内容 |
 | `Ctrl+Shift+V` | 粘贴到终端 |
 | `Ctrl+Shift+A` | 全选终端 |

@@ -23,6 +23,11 @@ try {
     await page.keyboard.up('Shift');
     await page.keyboard.up('Control');
   };
+  const plainChord = async key => {
+    await page.keyboard.down('Control');
+    await page.keyboard.press(key);
+    await page.keyboard.up('Control');
+  };
   const terminalFocus = () => page.evaluate(() => {
     window.__yhState.sessions.get(window.__yhState.activeId).term.focus();
     window.__yhMockWrites.length = 0;
@@ -50,6 +55,13 @@ try {
         return text;
       },
     });
+    window.__yhClipboardWrites = [];
+    Object.defineProperty(navigator.clipboard, 'writeText', {
+      configurable: true,
+      value: async value => {
+        window.__yhClipboardWrites.push(value);
+      },
+    });
   }, clipboardText);
   await page.keyboard.down('Control');
   await page.keyboard.press('KeyC');
@@ -58,18 +70,25 @@ try {
   // Observe the event after xterm handles it: returning false from its custom
   // handler alone does not cancel Chromium's native clipboard action.
   await page.evaluate(() => {
-    window.__yhPasteKeyCanceled = [];
+    window.__yhPasteKeys = [];
     document.addEventListener('keydown', event => {
-      if (event.ctrlKey && event.shiftKey && event.code === 'KeyV') {
-        window.__yhPasteKeyCanceled.push(event.defaultPrevented);
+      if (event.ctrlKey && event.code === 'KeyV') {
+        window.__yhPasteKeys.push({ shift: event.shiftKey, canceled: event.defaultPrevented });
       }
     });
   });
   await terminalFocus();
+  await plainChord('KeyV');
+  assert.deepEqual(await writes(), [clipboardText], 'Ctrl+V must paste exactly once');
+  assert.deepEqual(await page.evaluate(() => window.__yhPasteKeys), [{ shift: false, canceled: true }]);
+  assert.equal(await page.evaluate(() => window.__yhClipboardReads), 1);
+
+  await page.evaluate(() => { window.__yhPasteKeys.length = 0; });
+  await terminalFocus();
   await chord('KeyV');
   assert.deepEqual(await writes(), [clipboardText], 'Ctrl+Shift+V must paste exactly once');
-  assert.deepEqual(await page.evaluate(() => window.__yhPasteKeyCanceled), [true]);
-  assert.equal(await page.evaluate(() => window.__yhClipboardReads), 1);
+  assert.deepEqual(await page.evaluate(() => window.__yhPasteKeys), [{ shift: true, canceled: true }]);
+  assert.equal(await page.evaluate(() => window.__yhClipboardReads), 2);
 
   // Native paste events remain available, without reading through the app.
   await terminalFocus();
@@ -81,7 +100,7 @@ try {
     }));
   }, clipboardText);
   assert.deepEqual(await writes(), [clipboardText], 'native paste must still paste once');
-  assert.equal(await page.evaluate(() => window.__yhClipboardReads), 1);
+  assert.equal(await page.evaluate(() => window.__yhClipboardReads), 2);
 
   await terminalFocus();
   await page.click('.terminal-host', { button: 'right' });
@@ -170,12 +189,28 @@ try {
   await page.keyboard.press('Escape');
   assert.equal(await visible('snippet-palette'), false);
   assert.equal(await inTerminal(), true);
-  await page.keyboard.down('Control');
-  await page.keyboard.press('c');
-  await page.keyboard.up('Control');
+
+  await terminalFocus();
+  const selectedText = await page.evaluate(() => {
+    const term = window.__yhState.sessions.get(window.__yhState.activeId).term;
+    term.selectAll();
+    return term.getSelection();
+  });
+  assert.ok(selectedText, 'test setup must select terminal text');
+  await page.evaluate(() => { window.__yhClipboardWrites.length = 0; });
+  await plainChord('KeyC');
+  assert.deepEqual(await writes(), [], 'Ctrl+C with terminal selection must not send SIGINT');
+  assert.deepEqual(await page.evaluate(() => window.__yhClipboardWrites), [selectedText]);
+  await page.evaluate(() => {
+    const term = window.__yhState.sessions.get(window.__yhState.activeId).term;
+    term.clearSelection();
+    term.focus();
+  });
+
+  await plainChord('c');
   assert.deepEqual(await writes(), ['\x03']);
   assert.deepEqual(await page.evaluate(() => window.__yhErrors), []);
-  console.log('PASS keyboard UI: single shortcut/native/context-menu paste, confirmation isolation, cancel/escape, focus containment/restoration, modal shortcuts, nested dialogs, palette and shell Ctrl+C');
+  console.log('PASS keyboard UI: Ctrl+V/Ctrl+Shift+V/native/context-menu paste, selected Ctrl+C copy, shell Ctrl+C, confirmation isolation, cancel/escape, focus containment/restoration, modal shortcuts, nested dialogs and palette');
 } finally {
   await browser.close();
 }

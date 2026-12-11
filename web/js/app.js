@@ -634,11 +634,12 @@
         if (!event.repeat && !session.reconnecting) reconnectSession(session);
         return false;
       }
-      if (event.ctrlKey && event.shiftKey && event.code === 'KeyC') {
+      if (event.ctrlKey && event.code === 'KeyC' && (event.shiftKey || term.hasSelection())) {
+        // Selected terminal text takes precedence over sending SIGINT.
         copySelection(session);
         return false;
       }
-      if (event.ctrlKey && event.shiftKey && event.code === 'KeyV') {
+      if (event.ctrlKey && event.code === 'KeyV') {
         // Returning false only skips xterm's key handling. Cancel Chromium's
         // native paste too, otherwise it pastes again alongside pasteInto().
         event.preventDefault();
