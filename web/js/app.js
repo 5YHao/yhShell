@@ -1038,6 +1038,50 @@
   }
 
   let fitTimer = null;
+  function captureTerminalScroll() {
+    state.sessions.forEach((session) => {
+      if (!session.term || session.pendingScroll) return;
+      try {
+        const buffer = session.term.buffer.active;
+        session.pendingScroll = {
+          atBottom: buffer.viewportY >= buffer.baseY,
+          viewportY: buffer.viewportY,
+        };
+      } catch (_) { /* ignore */ }
+    });
+  }
+
+  function applyTerminalScroll(session) {
+    const saved = session.pendingScroll;
+    if (!saved || !session.term) return;
+    try {
+      const buffer = session.term.buffer.active;
+      if (saved.atBottom) {
+        session.term.scrollToBottom();
+      } else {
+        const line = Math.min(saved.viewportY, buffer.baseY);
+        const delta = line - buffer.viewportY;
+        if (delta) session.term.scrollLines(delta);
+      }
+      session.highlighter?.refresh();
+    } catch (_) { /* ignore */ }
+  }
+
+  function restoreTerminalScroll(clear = false) {
+    if (document.visibilityState === 'hidden') return;
+    state.sessions.forEach((session) => {
+      if (!session.pendingScroll) return;
+      applyTerminalScroll(session);
+      if (clear) session.pendingScroll = null;
+    });
+  }
+
+  function scheduleScrollRestore() {
+    if (!state.sessions.size) return;
+    requestAnimationFrame(() => restoreTerminalScroll(false));
+    fitActive();
+  }
+
   function fitActive() {
     clearTimeout(fitTimer);
     fitTimer = setTimeout(() => {
@@ -1057,6 +1101,7 @@
           session.highlighter?.refresh();
         } catch (_) { /* ignore */ }
       });
+      restoreTerminalScroll(true);
       updateStatusbar();
     }, 45);
   }
@@ -5090,6 +5135,15 @@
     fitActive();
     scheduleWindowState();
   });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') captureTerminalScroll();
+    else scheduleScrollRestore();
+  });
+  window.addEventListener('blur', () => {
+    if (document.visibilityState === 'visible') captureTerminalScroll();
+  });
+  window.addEventListener('focus', scheduleScrollRestore);
 
   window.addEventListener('error', (event) => {
     if (event && event.message) console.error(event.message);
