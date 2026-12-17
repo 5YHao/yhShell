@@ -211,7 +211,7 @@ class WindowChrome:
         self._old_proc: int | None = None
         self._proc: Any = None
         self._attached = False
-        self._theme = "dark"
+        self._theme = "light"
         try:
             window.events.shown += self._on_shown
         except Exception:  # noqa: BLE001 - never block window creation
@@ -379,7 +379,7 @@ class WindowChrome:
         )
 
     def _apply_border(self, hwnd: int) -> None:
-        _dwm_set(hwnd, DWMWA_BORDER_COLOR, BORDER_COLORS.get(self._theme, BORDER_COLORS["dark"]))
+        _dwm_set(hwnd, DWMWA_BORDER_COLOR, BORDER_COLORS.get(self._theme, BORDER_COLORS["light"]))
 
     # -------------------------------------------------------------- public
     def start_drag(self) -> None:
@@ -407,6 +407,6 @@ class WindowChrome:
         return self.is_maximized()
 
     def set_theme(self, theme: str) -> None:
-        self._theme = "light" if str(theme or "").strip().lower() == "light" else "dark"
+        self._theme = "dark" if str(theme or "").strip().lower() == "dark" else "light"
         if self._attached and self._hwnd:
             _user32.PostMessageW(self._hwnd, WM_YHSH_THEME, 1 if self._theme == "light" else 0, 0)

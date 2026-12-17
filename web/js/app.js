@@ -19,6 +19,20 @@
   };
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+  // Chat composer is 2x the old one-line height by default and can be dragged.
+  const COMPOSER_MIN_HEIGHT = 48;
+  const COMPOSER_MAX_HEIGHT = 360;
+  const COMPOSER_HEIGHT_KEY = 'yhshell.composerHeight';
+  let composerHeight = COMPOSER_MIN_HEIGHT;
+  try {
+    const savedComposerHeight = Number(localStorage.getItem(COMPOSER_HEIGHT_KEY));
+    if (Number.isFinite(savedComposerHeight) && savedComposerHeight > 0) {
+      composerHeight = savedComposerHeight;
+    }
+  } catch (_) {
+    // localStorage may be disabled; keep the default height.
+  }
+
   const TERM_THEMES = {
     dark: {
       background: '#0b0e14',
@@ -70,10 +84,11 @@
 
   const state = {
     booted: false,
+    locked: false,
     settings: {
       fontSize: 13,
       fontFamily: 'Cascadia Mono, JetBrains Mono, Consolas, monospace',
-      theme: 'dark',
+      theme: 'light',
       agentApproval: 'confirm',
       commandTimeout: 90,
       maxAgentSteps: 30,
@@ -176,6 +191,7 @@
   /* --------------------------------------------------------------- bridge */
   let initAttempts = 0;
   let uiBound = false;
+  let lockBusy = false;
 
   /**
    * Wire every control as soon as the DOM is ready — deliberately before and
@@ -228,11 +244,15 @@
       if (!res || !res.ok) throw new Error((res && res.error) || '初始化失败');
       initAttempts = 0;
       ensureUI();
-      applyBootstrap(res);
-      startPolling();
-      showChatEmpty(noSessionEmpty());
-      state.chat.sessionId = null;
-      updateComposerState();
+      if (res.locked) {
+        if (res.theme) {
+          state.settings = { ...state.settings, theme: res.theme };
+          document.documentElement.setAttribute('data-theme', res.theme === 'light' ? 'light' : 'dark');
+        }
+        showLockScreen(!res.configured);
+        return;
+      }
+      enterApp(res);
     } catch (err) {
       state.booted = false;
       ensureUI();
@@ -242,6 +262,100 @@
         setTimeout(init, 250 + initAttempts * 150);
       } else {
         toast('初始化失败：' + (err && err.message ? err.message : err), 'error', 8000);
+      }
+    }
+  }
+
+  function enterApp(res) {
+    applyBootstrap(res);
+    startPolling();
+    showChatEmpty(noSessionEmpty());
+    state.chat.sessionId = null;
+    updateComposerState();
+  }
+
+  function showLockScreen(setup) {
+    const screen = $('#lock-screen');
+    if (!screen) return;
+    state.locked = true;
+    $('#app')?.classList.add('is-locked');
+    screen.dataset.mode = setup ? 'setup' : 'unlock';
+    $('#lock-title').textContent = setup ? '设置使用密码' : '输入使用密码';
+    $('#lock-sub').textContent = setup
+      ? '首次使用需要设置访问密码，之后每次打开 yhShell 都需要输入密码。'
+      : '请输入访问密码以解锁 yhShell。';
+    $('#lock-password-label').textContent = setup ? '设置密码' : '密码';
+    $('#lock-password').placeholder = setup ? '请输入要设置的密码' : '请输入密码';
+    $('#lock-confirm-field').classList.toggle('hidden', !setup);
+    $('#lock-submit').textContent = setup ? '设置密码并进入' : '解锁';
+    $('#lock-password').value = '';
+    $('#lock-confirm').value = '';
+    setLockError('');
+    screen.classList.remove('hidden');
+    setTimeout(() => $('#lock-password').focus(), 0);
+  }
+
+  function hideLockScreen() {
+    state.locked = false;
+    lockBusy = false;
+    $('#lock-screen')?.classList.add('hidden');
+    $('#app')?.classList.remove('is-locked');
+  }
+
+  function setLockError(message) {
+    const node = $('#lock-error');
+    if (!node) return;
+    node.textContent = message || '';
+    node.classList.toggle('hidden', !message);
+  }
+
+  async function submitLockForm(event) {
+    if (event) event.preventDefault();
+    const screen = $('#lock-screen');
+    if (!screen || screen.classList.contains('hidden') || lockBusy) return;
+    const setup = screen.dataset.mode === 'setup';
+    const password = $('#lock-password').value;
+    const confirm = $('#lock-confirm').value;
+    if (!password) {
+      setLockError(setup ? '请设置使用密码' : '请输入密码');
+      $('#lock-password').focus();
+      return;
+    }
+    if (setup && password !== confirm) {
+      setLockError('两次输入的密码不一致');
+      $('#lock-confirm').focus();
+      return;
+    }
+    lockBusy = true;
+    const submit = $('#lock-submit');
+    submit.disabled = true;
+    setLockError('');
+    try {
+      const res = setup
+        ? await call('setup_password', password, confirm)
+        : await call('unlock', password);
+      if (!res || !res.ok) {
+        setLockError((res && res.error) || (setup ? '密码设置失败' : '密码错误，请重试'));
+        $('#lock-password').select();
+        return;
+      }
+      const boot = await call('bootstrap');
+      if (!boot || !boot.ok) {
+        setLockError((boot && boot.error) || '初始化失败');
+        return;
+      }
+      if (boot.locked) {
+        setLockError('解锁失败，请重试');
+        return;
+      }
+      hideLockScreen();
+      enterApp(boot);
+    } catch (err) {
+      setLockError('操作失败：' + (err && err.message ? err.message : err));
+    } finally {
+      if (state.locked) {
+        lockBusy = false;
+        submit.disabled = false;
       }
     }
   }
@@ -340,6 +454,12 @@
       divider.setAttribute('aria-valuenow', Math.round(value / available * 100));
       fitActive();
     };
+    const defaultWidth = () => {
+      const raw = getComputedStyle(document.documentElement)
+        .getPropertyValue('--ai-panel-default-width').trim();
+      const value = Number.parseFloat(raw);
+      return Number.isFinite(value) ? value : 466;
+    };
     const save = () => {
       ratio = panel.getBoundingClientRect().width / (workspace.clientWidth - divider.offsetWidth);
       try { localStorage.setItem('yhshell.aiRatio', String(ratio)); } catch (_) {}
@@ -373,7 +493,11 @@
     });
     new ResizeObserver(() => {
       if (state.collapsed || pointer !== null) return;
-      apply(ratio === null ? panel.getBoundingClientRect().width : ratio * (workspace.clientWidth - divider.offsetWidth));
+      const current = panel.getBoundingClientRect().width;
+      const target = ratio === null
+        ? (current || defaultWidth())
+        : ratio * (workspace.clientWidth - divider.offsetWidth);
+      apply(target);
     }).observe(workspace);
   }
 
@@ -634,7 +758,7 @@
         if (!event.repeat && !session.reconnecting) reconnectSession(session);
         return false;
       }
-      if (event.ctrlKey && event.code === 'KeyC' && (event.shiftKey || term.hasSelection())) {
+      if (event.ctrlKey && event.code === 'KeyC' && (event.shiftKey || visibleSelectionText(term))) {
         // Selected terminal text takes precedence over sending SIGINT.
         copySelection(session);
         return false;
@@ -938,6 +1062,19 @@
   }
 
   /* ---------------------------------------------------------- clipboard */
+  function visibleSelectionText(term) {
+    if (!term.hasSelection()) return '';
+    const position = term.getSelectionPosition();
+    if (!position) return '';
+    const viewportTop = term.buffer.active.viewportY;
+    const viewportBottom = viewportTop + term.rows - 1;
+    // A selection left in scrollback is still reported by hasSelection() even
+    // though nothing is highlighted on screen; treat it as no selection so
+    // Ctrl+C still delivers SIGINT.
+    if (position.end.y < viewportTop || position.start.y > viewportBottom) return '';
+    return term.getSelection();
+  }
+
   async function copySelection(session) {
     if (!session || !session.term) return;
     const text = session.term.getSelection();
@@ -2228,14 +2365,14 @@
     return `
       <div class="chat-empty-icon">✦</div>
       <p class="chat-empty-title">还没有连接的会话</p>
-      <p class="chat-empty-text">先连接一台服务器，AI 助手就能在它的终端旁边执行命令、排查问题。</p>
+      <p class="chat-empty-text">先连接一台服务器，运维智能体就能在它的终端旁边执行命令、排查问题。</p>
       <button class="suggestion open-history">查看本地历史对话</button>`;
   }
 
   function suggestionsEmpty() {
     return `
       <div class="chat-empty-icon">✦</div>
-      <p class="chat-empty-title">AI 运维助手</p>
+      <p class="chat-empty-title">运维智能体</p>
       <p class="chat-empty-text">描述你想检查或处理的事情，例如：</p>
       <button class="suggestion" data-text="看看磁盘和内存的使用情况，有什么异常吗？">检查磁盘与内存</button>
       <button class="suggestion" data-text="帮我排查一下最近 nginx 的报错日志">排查 nginx 日志</button>
@@ -2728,7 +2865,7 @@
     if (data.dangerous) return '命中危险命令规则，必须人工确认';
     // Only "仅安全命令自动执行" needs to justify itself; in "每条命令确认"
     // mode nothing runs automatically, so the hint would be noise.
-    if (data.safe === false && data.approval === 'safe') return data.safeReason || '不在只读命令白名单';
+    if (data.safe === false && data.approval === 'safe') return data.safeReason || 'AI 复核未确认安全';
     return '';
   }
 
@@ -2802,12 +2939,17 @@
   function renderToolCard(view) {
     const { card, chip, actions, data } = view;
     const status = view.status;
-    chip.className = `chip ${status}`;
-    chip.textContent = TOOL_STATUS_TEXT[status] || status;
 
     // Explain why the command was not auto-approved; only meaningful while the
     // user can still act on it (pending) or has skipped it.
     const reason = status === 'pending' || status === 'skipped' ? safetyReasonText(data) : '';
+    // A pending command that was not auto-approved is a warning the user must
+    // execute manually; mark it orange so it stands out from a routine "待确认".
+    const warning = status === 'pending' && Boolean(reason) && !data.dangerous;
+    card.classList.toggle('warning', warning);
+    chip.className = `chip ${warning ? 'warning' : status}`;
+    chip.textContent = TOOL_STATUS_TEXT[status] || status;
+
     view.safetyNote.textContent = reason ? `未自动执行：${reason}` : '';
     view.safetyNote.classList.toggle('hidden', !reason);
     actions.innerHTML = '';
@@ -3024,8 +3166,66 @@
   /* ------------------------------------------------------------- composer */
   function autoGrowInput() {
     const input = $('#ai-input');
+    if (!input) return;
     input.style.height = 'auto';
-    input.style.height = Math.min(140, input.scrollHeight) + 'px';
+    const ceiling = Math.min(COMPOSER_MAX_HEIGHT, Math.max(composerHeight, input.scrollHeight));
+    input.style.height = ceiling + 'px';
+  }
+
+  function setComposerHeight(height, persist = true) {
+    const viewportCap = Math.max(COMPOSER_MIN_HEIGHT, window.innerHeight - 180);
+    const cap = Math.min(COMPOSER_MAX_HEIGHT, viewportCap);
+    composerHeight = Math.round(Math.min(Math.max(height, COMPOSER_MIN_HEIGHT), cap));
+    autoGrowInput();
+    if (!persist) return;
+    try {
+      localStorage.setItem(COMPOSER_HEIGHT_KEY, String(composerHeight));
+    } catch (_) {
+      // Persisting is best-effort only.
+    }
+  }
+
+  function bindComposerResize() {
+    const handle = $('#composer-resizer');
+    const input = $('#ai-input');
+    if (!handle || !input) return;
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const startY = event.clientY;
+      const startHeight = input.getBoundingClientRect().height;
+      handle.classList.add('dragging');
+      try {
+        handle.setPointerCapture(event.pointerId);
+      } catch (_) {
+        // Pointer capture is optional; plain dragging still works.
+      }
+      const move = (moveEvent) => {
+        // Dragging up (negative delta) makes the box taller.
+        setComposerHeight(startHeight + (startY - moveEvent.clientY), false);
+      };
+      const finish = () => {
+        handle.classList.remove('dragging');
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', finish);
+        handle.removeEventListener('pointercancel', finish);
+        setComposerHeight(composerHeight);
+      };
+      handle.addEventListener('pointermove', move);
+      handle.addEventListener('pointerup', finish);
+      handle.addEventListener('pointercancel', finish);
+    });
+    handle.addEventListener('keydown', (event) => {
+      const step = event.shiftKey ? 32 : 8;
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setComposerHeight(composerHeight + step);
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setComposerHeight(composerHeight - step);
+      }
+    });
+    setComposerHeight(composerHeight, false);
   }
 
   function renderModelSelect() {
@@ -3771,7 +3971,7 @@
   /* ------------------------------------------------------------- settings */
   function fillSettingsForm() {
     const settings = state.settings;
-    $('#set-theme').value = settings.theme || 'dark';
+    $('#set-theme').value = settings.theme || 'light';
     $('#set-fontsize').value = settings.fontSize || 13;
     $('#set-approval').value = settings.agentApproval || 'confirm';
     $('#set-timeout').value = settings.commandTimeout || 90;
@@ -4319,6 +4519,8 @@
   function bindUI() {
     bindWindowChrome();
     bindAiDivider();
+    const lockForm = $('#lock-form');
+    if (lockForm) lockForm.addEventListener('submit', submitLockForm);
     bindTabWheelScroll($('#tabbar'), $('#tabs'));
     bindTabWheelScroll($('#ai-chat-tabs'));
     $('#btn-new-host').addEventListener('click', () => openHostModal(null));
@@ -4454,6 +4656,7 @@
       renderModelSelect();
     });
 
+    bindComposerResize();
     const input = $('#ai-input');
     input.addEventListener('input', autoGrowInput);
     input.addEventListener('keydown', (event) => {
@@ -4686,7 +4889,7 @@
       }, true);
     });
     document.addEventListener('keydown', (event) => {
-      if (event.defaultPrevented || event.isComposing || topModal()) return;
+      if (event.defaultPrevented || event.isComposing || topModal() || state.locked) return;
       const ctrl = event.ctrlKey || event.metaKey;
       if (event.key === 'Escape') {
         hideTabMenu();

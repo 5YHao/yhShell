@@ -414,7 +414,7 @@
           explanation: '查看磁盘使用率与内存占用，判断是否需要清理。',
           dangerous: false,
           safe: false,
-          safeReason: '含分号 ;',
+          safeReason: 'AI 复核未确认安全',
           approval: 'safe',
         },
       });
@@ -433,7 +433,7 @@
         explanation: '查看磁盘使用率与内存占用，判断是否需要清理。',
         dangerous: false,
         safe: false,
-        safeReason: '含分号 ;',
+        safeReason: 'AI 复核未确认安全',
         approval: 'safe',
       },
     });

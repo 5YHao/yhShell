@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
-<div id="app" data-theme="dark">
+<div id="app" data-theme="light">
 
   <!-- 自定义标题栏：窗口是无边框的，最小化 / 最大化 / 关闭由前端绘制 -->
   <header id="titlebar">
@@ -22,7 +22,7 @@
     </div>
     <div class="tb-drag"></div>
     <div class="tb-controls">
-      <button type="button" class="tb-btn" id="btn-toggle-theme" title="切换到明亮主题" aria-label="切换到明亮主题" aria-pressed="false">
+      <button type="button" class="tb-btn" id="btn-toggle-theme" title="切换到深色主题" aria-label="切换到深色主题" aria-pressed="true">
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M8 1v1M8 14v1M1 8h1M14 8h1M3 3l.8.8M12.2 12.2l.8.8M3 13l.8-.8M12.2 3.8l.8-.8" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
       </button>
       <button type="button" class="tb-btn" id="btn-win-min" title="最小化" aria-label="最小化">
@@ -84,7 +84,7 @@
 
     <div class="side-foot">
       <button class="side-link" id="btn-settings">
-        <svg viewBox="0 0 16 16"><path d="M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z" stroke="currentColor" stroke-width="1.3"/><path d="M13.1 9.9c.1-.6.1-1.2 0-1.8l1.2-.9-1.2-2-1.5.5a5 5 0 0 0-1.5-.9l-.2-1.6h-2.3l-.2 1.6c-.6.2-1.1.5-1.5.9l-1.5-.5-1.2 2 1.2.9c-.1.6-.1 1.2 0 1.8l-1.2.9 1.2 2 1.5-.5c.4.4.9.7 1.5.9l.2 1.6h2.3l.2-1.6c.6-.2 1.1-.5 1.5-.9l1.5.5 1.2-2-1.2-.9Z" stroke="currentColor" stroke-width="1.1" fill="none"/></svg>
+        <svg viewBox="0 0 16 16"><path d="M2.5 4.5h3.2M8.3 4.5h5.2M2.5 11.5h6.2M11.3 11.5h2.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="7" cy="4.5" r="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><circle cx="10" cy="11.5" r="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/></svg>
         设置
       </button>
       <span class="version-tag">v0.1.0</span>
@@ -96,6 +96,10 @@
     <section class="view active" id="view-terminal">
       <div class="tabbar" id="tabbar">
         <div class="tabs" id="tabs"></div>
+        <div class="tabbar-shortcuts" aria-label="终端复制粘贴快捷键">
+          <span class="tabbar-shortcut" title="终端有选中内容时复制，否则发送中断信号"><kbd>Ctrl</kbd><kbd>C</kbd><span class="shortcut-label">复制</span></span>
+          <span class="tabbar-shortcut" title="把剪贴板内容粘贴到终端"><kbd>Ctrl</kbd><kbd>V</kbd><span class="shortcut-label">粘贴</span></span>
+        </div>
         <button class="tabbar-tool" id="btn-snippets" title="指令集 (Ctrl+Shift+K)">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.4 4.2 6.9 8l-3.5 3.8M8.6 11.9h4" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>指令集</span>
@@ -111,7 +115,7 @@
             <div class="welcome-inner">
               <img class="welcome-logo" src="assets/Shell.png" alt="yhShell" draggable="false">
               <h2>连接一台服务器，开始工作</h2>
-              <p>交互式终端、会话管理与 AI 助手，一个窗口搞定。</p>
+              <p>交互式终端、会话管理与运维智能体，一个窗口搞定。</p>
               <div class="welcome-actions">
                 <button class="btn primary" id="btn-welcome-new">新建连接</button>
                 <button class="btn ghost" id="btn-welcome-settings">配置 AI 模型</button>
@@ -119,8 +123,8 @@
               <div class="welcome-hints">
                 <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>T</kbd> 新建连接</span>
                 <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>K</kbd> 指令集</span>
-                <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>C</kbd> 复制</span>
-                <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>V</kbd> 粘贴</span>
+                <span title="终端有选中内容时复制，否则发送中断信号"><kbd>Ctrl</kbd><kbd>C</kbd> 复制 / 中断</span>
+                <span><kbd>Ctrl</kbd><kbd>V</kbd> 粘贴</span>
               </div>
             </div>
           </div>
@@ -178,13 +182,13 @@
           </div>
         </section>
 
-        <div id="ai-divider" class="ai-divider" role="separator" aria-label="调整终端与 AI 助手占比" aria-orientation="vertical" aria-controls="terminal-area ai-panel" tabindex="0"></div>
+        <div id="ai-divider" class="ai-divider" role="separator" aria-label="调整终端与运维智能体占比" aria-orientation="vertical" aria-controls="terminal-area ai-panel" tabindex="0"></div>
         <aside class="ai-panel" id="ai-panel">
           <div class="ai-head">
             <div class="ai-title">
               <span class="spark">✦</span>
               <div>
-                <strong>AI 助手</strong>
+                <strong>运维智能体</strong>
               </div>
             </div>
             <div class="ai-head-actions">
@@ -225,7 +229,7 @@
           <div class="chat" id="chat">
             <div class="chat-empty" id="chat-empty">
               <div class="chat-empty-icon">✦</div>
-              <p class="chat-empty-title">AI 运维助手</p>
+              <p class="chat-empty-title">运维智能体</p>
               <p class="chat-empty-text">描述你想检查或处理的事情，例如：</p>
               <button class="suggestion" data-text="看看磁盘和内存的使用情况，有什么异常吗？">检查磁盘与内存</button>
               <button class="suggestion" data-text="帮我排查一下最近 nginx 的报错日志">排查 nginx 日志</button>
@@ -238,6 +242,7 @@
               <label for="ai-model-select">模型</label>
               <select id="ai-model-select" title="选择用于对话的供应商模型"></select>
             </div>
+            <div class="composer-resizer" id="composer-resizer" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="拖动调整输入框高度" title="拖动调整输入框高度"></div>
             <div class="composer-box">
               <textarea id="ai-input" rows="1" placeholder="让 AI 检查服务器、执行命令…（Enter 发送，Shift+Enter 换行）"></textarea>
               <button class="send-btn" id="btn-ai-send" title="发送">
@@ -251,7 +256,7 @@
           </div>
         </aside>
 
-        <button class="ai-rail hidden" id="ai-rail" title="展开 AI 助手">✦</button>
+        <button class="ai-rail hidden" id="ai-rail" title="展开运维智能体">✦</button>
       </div>
     </section>
 
@@ -376,8 +381,8 @@
     <button role="menuitem" data-action="close">关闭会话</button>
   </div>
   <div class="context-menu hidden" id="terminal-menu">
-    <button data-action="copy">复制</button>
-    <button data-action="paste">粘贴</button>
+    <button data-action="copy">复制<span class="menu-shortcut"><kbd>Ctrl</kbd><kbd>C</kbd></span></button>
+    <button data-action="paste">粘贴<span class="menu-shortcut"><kbd>Ctrl</kbd><kbd>V</kbd></span></button>
     <button data-action="clear">清屏</button>
     <button data-action="interrupt">发送 Ctrl+C</button>
   </div>
@@ -392,6 +397,29 @@
     <div class="win-resize" data-edge="top-right"></div>
     <div class="win-resize" data-edge="bottom-left"></div>
     <div class="win-resize" data-edge="bottom-right"></div>
+  </div>
+
+  <!-- 启动密码：首次打开设置密码，之后每次打开都需要输入密码解锁 -->
+  <div class="lock-screen hidden" id="lock-screen" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+    <form class="lock-card" id="lock-form" autocomplete="off">
+      <img class="lock-logo" src="assets/Shell.png" alt="" draggable="false">
+      <h2 id="lock-title">输入使用密码</h2>
+      <p class="lock-sub" id="lock-sub">请输入访问密码以解锁 yhShell</p>
+      <div class="field">
+        <label for="lock-password" id="lock-password-label">密码</label>
+        <div class="input-with-btn">
+          <input id="lock-password" type="password" placeholder="请输入密码" autocomplete="off" spellcheck="false">
+          <button type="button" class="ghost-btn" data-toggle-password="lock-password">显示</button>
+        </div>
+      </div>
+      <div class="field hidden" id="lock-confirm-field">
+        <label for="lock-confirm">确认密码</label>
+        <input id="lock-confirm" type="password" placeholder="再次输入密码" autocomplete="off" spellcheck="false">
+      </div>
+      <p class="form-error hidden" id="lock-error" role="alert"></p>
+      <button type="submit" class="btn primary lock-submit" id="lock-submit">解锁</button>
+      <p class="lock-hint" id="lock-hint">密码仅以加盐哈希保存在本机配置中</p>
+    </form>
   </div>
 </div>
 
@@ -585,7 +613,7 @@
               <option value="safe">仅安全命令自动执行，其余确认</option>
               <option value="auto">全部自动执行（危险）</option>
             </select>
-            <p class="field-hint">无论哪种策略，危险命令（rm -rf /、mkfs、关机等）都会强制确认。</p>
+            <p class="field-hint">无论哪种策略，危险命令黑名单（rm -rf /、mkfs、关机等）都会强制确认；「仅安全命令自动执行」会先用空白对话交给 AI 复核每条命令，AI 确认安全后才放行。</p>
           </div>
           <div class="field-row">
             <div class="field grow">

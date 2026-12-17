@@ -34,9 +34,30 @@ from .transfer import default_download_dir
 from .updater import Updater, validate_release_url
 
 
+# Methods that stay reachable while the app is locked behind its startup
+# password: auth itself, the locked bootstrap probe and window chrome controls.
+_LOCK_EXEMPT = frozenset({
+    "bootstrap",
+    "auth_state",
+    "setup_password",
+    "unlock",
+    "set_title",
+    "shutdown",
+    "window_state",
+    "window_minimize",
+    "window_toggle_maximize",
+    "window_close",
+    "window_drag",
+    "window_resize",
+    "window_set_theme",
+})
+
+
 def _guard(method: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(method)
     def wrapper(self: "Api", *args: Any, **kwargs: Any) -> Any:
+        if not getattr(self, "_unlocked", True) and method.__name__ not in _LOCK_EXEMPT:
+            return {"ok": False, "error": "应用已锁定，请先输入密码", "locked": True}
         try:
             return method(self, *args, **kwargs)
         except Exception as exc:  # noqa: BLE001 - bridge must always answer
@@ -49,6 +70,9 @@ class Api:
     def __init__(self, store: Store | None = None, auto_sync: bool = True,
                  auto_update: bool | None = None) -> None:
         self._store = store or Store()
+        # No password configured means nothing to unlock yet (fresh installs
+        # and existing test setups); otherwise the app opens locked.
+        self._unlocked = not self._store.has_password()
         self._sessions: dict[str, Session] = {}
         self._events: deque[dict[str, Any]] = deque(maxlen=8000)
         self._window: webview.Window | None = None
@@ -102,9 +126,48 @@ class Api:
             "overwrite": bool(settings.get("zmodemOverwrite", False)),
         }
 
+    # ----------------------------------------------------------- app lock
+    @_guard
+    def auth_state(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "configured": self._store.has_password(),
+            "locked": not self._unlocked,
+        }
+
+    @_guard
+    def setup_password(self, password: str, confirm: str | None = None) -> dict[str, Any]:
+        if self._store.has_password():
+            return {"ok": False, "error": "已设置过使用密码，不能重复设置"}
+        pwd = str(password) if password is not None else ""
+        if not pwd:
+            return {"ok": False, "error": "请设置使用密码"}
+        if confirm is not None and str(confirm) != pwd:
+            return {"ok": False, "error": "两次输入的密码不一致"}
+        self._store.set_password(pwd)
+        self._unlocked = True
+        return {"ok": True}
+
+    @_guard
+    def unlock(self, password: str) -> dict[str, Any]:
+        if not self._store.has_password():
+            self._unlocked = True
+            return {"ok": True}
+        if not self._store.verify_password(str(password) if password is not None else ""):
+            return {"ok": False, "error": "密码错误，请重试"}
+        self._unlocked = True
+        return {"ok": True}
+
     # ----------------------------------------------------------- bootstrap
     @_guard
     def bootstrap(self) -> dict[str, Any]:
+        if not self._unlocked:
+            return {
+                "ok": True,
+                "locked": True,
+                "configured": self._store.has_password(),
+                "theme": self._store.settings.get("theme", "light"),
+            }
         state = self._store.public_state()
         state.update(
             ok=True,

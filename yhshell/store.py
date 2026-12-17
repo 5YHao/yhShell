@@ -13,6 +13,8 @@ selectable model is addressed by ``"<providerId>::<model>"``.
 from __future__ import annotations
 
 import copy
+import hashlib
+import hmac
 import json
 import os
 import tempfile
@@ -36,7 +38,7 @@ SEEDED_MODEL = "deepseek-chat"
 DEFAULT_SETTINGS: dict[str, Any] = {
     "fontSize": 13,
     "fontFamily": "Cascadia Mono, JetBrains Mono, Consolas, monospace",
-    "theme": "dark",
+    "theme": "light",
     "agentApproval": "confirm",  # confirm | safe | auto
     "commandTimeout": 90,
     "maxAgentSteps": 30,
@@ -134,6 +136,9 @@ def default_config() -> dict[str, Any]:
         # their own commands, patches for built-in commands and the list of
         # built-in commands the user removed.
         "snippets": {"groups": [], "overrides": {}, "hidden": []},
+        # Password required to open the app.  Empty until the user sets one
+        # on first launch; only a salted PBKDF2 hash is ever written.
+        "lock": {},
     }
 
 
@@ -197,7 +202,7 @@ class Store:
         if font:
             settings["fontFamily"] = font
         theme = incoming_settings.get("theme")
-        settings["theme"] = theme if theme in ("dark", "light") else "dark"
+        settings["theme"] = theme if theme in ("dark", "light") else "light"
         approval = incoming_settings.get("agentApproval")
         settings["agentApproval"] = approval if approval in ("confirm", "safe", "auto") else "confirm"
         settings["commandTimeout"] = _as_int(incoming_settings.get("commandTimeout"), 90, 10, 900)
@@ -262,8 +267,29 @@ class Store:
 
         base.update(settings=settings, hosts=hosts, providers=providers)
         base["snippets"] = self._normalize_snippets(raw.get("snippets"))
+        base["lock"] = self._normalize_lock(raw.get("lock"))
         base["activeModel"] = self._pick_active(providers, active_provider, active_model)
         return base
+
+    @staticmethod
+    def _normalize_lock(raw: Any) -> dict[str, Any]:
+        if not isinstance(raw, dict):
+            return {}
+        salt = str(raw.get("salt") or "").strip()
+        digest = str(raw.get("hash") or "").strip()
+        if not salt or not digest:
+            return {}
+        try:
+            bytes.fromhex(salt)
+            bytes.fromhex(digest)
+        except ValueError:
+            return {}
+        return {
+            "version": 1,
+            "iterations": _as_int(raw.get("iterations"), 200000, 10000, 1000000),
+            "salt": salt,
+            "hash": digest,
+        }
 
     @staticmethod
     def _normalize_snippets(raw: Any) -> dict[str, Any]:
@@ -441,6 +467,48 @@ class Store:
     @property
     def settings(self) -> dict[str, Any]:
         return self.data["settings"]
+
+    # ----------------------------------------------------------- app lock
+    def has_password(self) -> bool:
+        lock = self.data.get("lock") or {}
+        return bool(lock.get("salt") and lock.get("hash"))
+
+    def set_password(self, password: str) -> None:
+        """Store a salted hash of the app password; plain text is never saved."""
+        if not isinstance(password, str) or not password:
+            raise ValueError("密码不能为空")
+        iterations = 200_000
+        salt = os.urandom(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+        with self._lock:
+            self.data["lock"] = {
+                "version": 1,
+                "iterations": iterations,
+                "salt": salt.hex(),
+                "hash": digest.hex(),
+            }
+            self.save()
+
+    def verify_password(self, password: str) -> bool:
+        with self._lock:
+            lock = dict(self.data.get("lock") or {})
+        if not self.has_password():
+            return False
+        try:
+            salt = bytes.fromhex(str(lock.get("salt")))
+            expected = bytes.fromhex(str(lock.get("hash")))
+            iterations = int(lock.get("iterations") or 200_000)
+        except (TypeError, ValueError):
+            return False
+        if iterations <= 0:
+            return False
+        actual = hashlib.pbkdf2_hmac(
+            "sha256",
+            str(password if password is not None else "").encode("utf-8"),
+            salt,
+            iterations,
+        )
+        return hmac.compare_digest(actual, expected)
 
     def get_host(self, host_id: str) -> dict[str, Any] | None:
         for host in self.data["hosts"]:

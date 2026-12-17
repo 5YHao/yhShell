@@ -201,10 +201,31 @@ try {
   await plainChord('KeyC');
   assert.deepEqual(await writes(), [], 'Ctrl+C with terminal selection must not send SIGINT');
   assert.deepEqual(await page.evaluate(() => window.__yhClipboardWrites), [selectedText]);
+  // A selection left in scrollback (nothing highlighted in the viewport) must
+  // not swallow Ctrl+C; SIGINT still has to reach the shell.
+  await page.evaluate(() => new Promise(resolve => {
+    const term = window.__yhState.sessions.get(window.__yhState.activeId).term;
+    let text = '';
+    for (let i = 0; i < 200; i++) text += `history-${i}\r\n`;
+    term.write(text, () => {
+      term.select(0, 0, 8);
+      term.scrollToBottom();
+      term.focus();
+      resolve();
+    });
+  }));
+  assert.equal(await page.evaluate(() => {
+    const term = window.__yhState.sessions.get(window.__yhState.activeId).term;
+    return term.hasSelection() && term.buffer.active.viewportY > 0;
+  }), true, 'test setup must leave no visible selection');
+  await page.evaluate(() => { window.__yhMockWrites.length = 0; });
+  await plainChord('KeyC');
+  assert.deepEqual(await writes(), ['\x03'], 'Ctrl+C with an offscreen selection must send SIGINT');
   await page.evaluate(() => {
     const term = window.__yhState.sessions.get(window.__yhState.activeId).term;
     term.clearSelection();
     term.focus();
+    window.__yhMockWrites.length = 0;
   });
 
   await plainChord('c');

