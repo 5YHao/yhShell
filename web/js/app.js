@@ -2471,6 +2471,7 @@
     const oldNode = $('#chat');
     state.chat = tab;
     oldNode.replaceWith(tab.node);
+    scrollChat(true);
     $('#ai-input').value = tab.draft || '';
     autoGrowInput();
     hideChatBanner();
@@ -4515,6 +4516,156 @@
     }, { passive: false });
   }
 
+  function bindTabDragReorder(container, threshold = 6) {
+    const reduceMotion = () => typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const tabNodes = () => Array.from(container.children).filter((node) => node.classList.contains('tab'));
+    const FLIP_EASE = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
+    let drag = null;
+    let suppressClick = false;
+
+    const detach = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    const paintGhost = () => {
+      const { ghost, offsetX, offsetY } = drag;
+      if (!ghost) return;
+      ghost.style.transform = `translate3d(${offsetX}px, ${offsetY}px, 0) rotate(1.2deg) scale(1.03)`;
+    };
+    const flip = (before) => {
+      if (reduceMotion()) return;
+      before.forEach((rect, node) => {
+        const dx = rect.left - node.getBoundingClientRect().left;
+        if (Math.abs(dx) < 0.5 || typeof node.animate !== 'function') return;
+        node.animate(
+          [{ transform: `translateX(${dx}px)` }, { transform: 'none' }],
+          { duration: 190, easing: FLIP_EASE },
+        );
+      });
+    };
+    const place = (clientX) => {
+      const tabs = tabNodes();
+      const self = drag.tab;
+      let anchor = null;
+      for (const node of tabs) {
+        if (node === self) continue;
+        const rect = node.getBoundingClientRect();
+        if (clientX < rect.left + rect.width / 2) {
+          anchor = node;
+          break;
+        }
+      }
+      if (anchor === self.nextElementSibling) return;
+      if (!anchor && container.lastElementChild === self) return;
+      const before = new Map();
+      for (const node of tabs) {
+        if (node === self) continue;
+        before.set(node, node.getBoundingClientRect());
+        if (typeof node.getAnimations === 'function') {
+          node.getAnimations().forEach((animation) => animation.cancel());
+        }
+      }
+      if (anchor) container.insertBefore(self, anchor);
+      else container.appendChild(self);
+      flip(before);
+    };
+    const onMove = (event) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      if (!drag.active) {
+        if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < threshold) return;
+        const rect = drag.tab.getBoundingClientRect();
+        const ghost = drag.tab.cloneNode(true);
+        ghost.classList.add('tab-ghost');
+        ghost.removeAttribute('role');
+        ghost.removeAttribute('tabindex');
+        ghost.removeAttribute('aria-selected');
+        ghost.setAttribute('aria-hidden', 'true');
+        ghost.style.left = `${rect.left}px`;
+        ghost.style.top = `${rect.top}px`;
+        ghost.style.width = `${rect.width}px`;
+        ghost.style.height = `${rect.height}px`;
+        document.body.appendChild(ghost);
+        drag.active = true;
+        drag.ghost = ghost;
+        drag.rect = rect;
+        drag.offsetX = 0;
+        drag.offsetY = 0;
+        drag.tab.classList.add('tab-placeholder');
+        container.classList.add('tabs-dragging');
+      }
+      event.preventDefault();
+      drag.offsetX = event.clientX - drag.startX;
+      drag.offsetY = (event.clientY - drag.startY) * 0.3;
+      paintGhost();
+      place(event.clientX);
+    };
+    const onUp = (event) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      detach();
+      const current = drag;
+      drag = null;
+      container.classList.remove('tabs-dragging');
+      if (!current.active) return;
+      suppressClick = true;
+      const finish = () => {
+        current.tab.classList.remove('tab-placeholder');
+        current.ghost.remove();
+      };
+      if (reduceMotion() || typeof current.ghost.animate !== 'function') {
+        finish();
+        return;
+      }
+      const target = current.tab.getBoundingClientRect();
+      const tx = target.left - current.rect.left;
+      const ty = target.top - current.rect.top;
+      const animation = current.ghost.animate(
+        [
+          { transform: current.ghost.style.transform },
+          { transform: `translate3d(${tx}px, ${ty}px, 0) rotate(0deg) scale(1)` },
+        ],
+        { duration: 170, easing: FLIP_EASE, fill: 'forwards' },
+      );
+      let done = false;
+      const complete = () => {
+        if (done) return;
+        done = true;
+        finish();
+      };
+      animation.addEventListener('finish', complete);
+      animation.addEventListener('cancel', complete);
+      setTimeout(complete, 280);
+    };
+    container.addEventListener('pointerdown', (event) => {
+      suppressClick = false;
+      if (event.button !== 0) return;
+      if (event.target.closest('.tab-close')) return;
+      const tab = event.target.closest('.tab');
+      if (!tab || tab.parentElement !== container) return;
+      drag = {
+        tab,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        active: false,
+        ghost: null,
+        rect: null,
+        offsetX: 0,
+        offsetY: 0,
+      };
+      window.addEventListener('pointermove', onMove, { passive: false });
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+    container.addEventListener('click', (event) => {
+      if (!suppressClick) return;
+      suppressClick = false;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+  }
+
   /* ------------------------------------------------------------- bindings */
   function bindUI() {
     bindWindowChrome();
@@ -4522,6 +4673,7 @@
     const lockForm = $('#lock-form');
     if (lockForm) lockForm.addEventListener('submit', submitLockForm);
     bindTabWheelScroll($('#tabbar'), $('#tabs'));
+    bindTabDragReorder($('#tabs'));
     bindTabWheelScroll($('#ai-chat-tabs'));
     $('#btn-new-host').addEventListener('click', () => openHostModal(null));
     $('#side-nav').addEventListener('click', async (event) => {

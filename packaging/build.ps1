@@ -55,7 +55,22 @@ function Set-InstallerElevatedManifest {
     $text = $latin1.GetString($bytes)
     if ($text.Contains($newText)) { return }
     if (-not $text.Contains($oldText)) { throw 'Unable to locate installer asInvoker manifest.' }
-    [System.IO.File]::WriteAllBytes($Path, $latin1.GetBytes($text.Replace($oldText, $newText)))
+    $patched = $latin1.GetBytes($text.Replace($oldText, $newText))
+    # Antivirus scanners briefly map a freshly compiled Setup executable, which
+    # makes WriteAllBytes fail with "file has a user-mapped section open".
+    $maxAttempts = 5
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        try {
+            [System.IO.File]::WriteAllBytes($Path, $patched)
+            return
+        } catch [System.IO.IOException] {
+            if ($attempt -eq $maxAttempts) {
+                throw "Failed to patch installer manifest after $maxAttempts attempts: $($_.Exception.Message)"
+            }
+            Write-Host "Installer manifest patch attempt $attempt failed (file mapped?); retrying in 2s..."
+            Start-Sleep -Seconds 2
+        }
+    }
 }
 
 function New-DistributionZip {
