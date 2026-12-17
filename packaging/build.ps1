@@ -24,11 +24,55 @@ $Zip = Join-Path $DistRoot "yhShell-$Version-windows-x64.zip"
 $Sha = Join-Path $DistRoot 'SHA256SUMS.txt'
 $Spec = Join-Path $Root 'packaging\yhShell.spec'
 $PyInstaller = Join-Path $Root '.venv\Scripts\pyinstaller.exe'
+
+function Stop-DistProcesses {
+    # A running copy of the app keeps files such as _internal\base_library.zip locked.
+    $prefix = "$Dist\"
+    $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $path = $null
+        try { $path = $_.Path } catch { $path = $null }
+        $path -and $path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+    })
+    foreach ($proc in $running) {
+        Write-Host "Stopping running build output process: $($proc.ProcessName) ($($proc.Id))"
+        Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+        try { [void]$proc.WaitForExit(5000) } catch { }
+    }
+}
+
+function New-DistributionZip {
+    param([string]$SourceDir, [string]$DestinationPath)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $tempZip = "$DestinationPath.tmp"
+    $maxAttempts = 5
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        try {
+            if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force }
+            [System.IO.Compression.ZipFile]::CreateFromDirectory(
+                $SourceDir,
+                $tempZip,
+                [System.IO.Compression.CompressionLevel]::Optimal,
+                $false
+            )
+            Move-Item -LiteralPath $tempZip -Destination $DestinationPath -Force
+            return
+        } catch {
+            if (Test-Path -LiteralPath $tempZip) { Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue }
+            if ($attempt -eq $maxAttempts) {
+                throw "Failed to create archive after $maxAttempts attempts: $($_.Exception.Message)"
+            }
+            Write-Host "Archive attempt $attempt failed (file in use?); retrying in 2s..."
+            Start-Sleep -Seconds 2
+        }
+    }
+}
+
 if (-not (Test-Path $PyInstaller)) {
     & $Python -m pip install 'pyinstaller==6.22.3'
     if ($LASTEXITCODE -ne 0) { throw 'Failed to install PyInstaller.' }
 }
 # Only the fixed workspace build output may be removed.
+Stop-DistProcesses
 if ($Clean -and (Test-Path $DistRoot)) {
     $resolved = (Resolve-Path -LiteralPath $DistRoot).Path
     if ($resolved -ne "$Root\dist") { throw "Unexpected cleanup target: $resolved" }
@@ -41,12 +85,12 @@ if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }
 if (-not (Test-Path (Join-Path $Dist 'yhShell.exe'))) { throw 'Missing yhShell.exe.' }
 # Copy public release instructions into both distributions; never copy user data.
 Copy-Item -LiteralPath (Join-Path $Root 'packaging\PORTABLE.txt') -Destination (Join-Path $Dist 'README.txt') -Force
+Stop-DistProcesses
 if (Test-Path $Zip) {
     Write-Host "Replacing verified archive: $Zip"
     if ((Split-Path $Zip -Parent) -ne $DistRoot) { throw 'Unexpected ZIP output path.' }
-    Remove-Item -LiteralPath $Zip -Force
 }
-Compress-Archive -Path (Join-Path $Dist '*') -DestinationPath $Zip -CompressionLevel Optimal
+New-DistributionZip -SourceDir $Dist -DestinationPath $Zip
 $hash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  $(Split-Path $Zip -Leaf)" | Set-Content -LiteralPath $Sha -Encoding ASCII
 $installer = $null
