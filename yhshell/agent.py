@@ -217,14 +217,17 @@ def fetch_models(base_url: str, api_key: str, timeout: float = 20.0) -> dict[str
 
 
 
-def stream_chat(
+def _stream_chat_once(
     model: dict[str, Any],
     messages: list[dict[str, Any]],
     on_delta: Callable[[str], None],
     tools: list[dict[str, Any]] | None = None,
     timeout: float = 180.0,
     cancel: threading.Event | None = None,
+    response_box: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if cancel is not None and cancel.is_set():
+        return {"content": "", "tool_calls": [], "cancelled": True}
     api_key = security.unprotect(model.get("apiKey", ""))
     if not api_key and model["baseUrl"].lower().startswith("https://"):
         raise LLMError("当前模型没有配置 API Key，请到「设置 → AI 模型」填写")
@@ -253,6 +256,15 @@ def stream_chat(
         )
     except requests.RequestException as exc:
         raise LLMError(f"请求模型失败：{exc}") from exc
+
+    if response_box is not None:
+        response_box["response"] = response
+    if cancel is not None and cancel.is_set():
+        try:
+            response.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"content": "", "tool_calls": [], "cancelled": True}
 
     with response:
         if response.status_code >= 400:
@@ -309,6 +321,61 @@ def stream_chat(
             }
         )
     return {"content": content, "tool_calls": tool_calls}
+
+
+def stream_chat(
+    model: dict[str, Any],
+    messages: list[dict[str, Any]],
+    on_delta: Callable[[str], None],
+    tools: list[dict[str, Any]] | None = None,
+    timeout: float = 180.0,
+    cancel: threading.Event | None = None,
+) -> dict[str, Any]:
+    """Stream a chat completion, aborting promptly when ``cancel`` is set.
+
+    The HTTP request runs in a daemon thread so a blocked connect/read can be
+    abandoned immediately when the user clicks stop; the caller is then free to
+    start a new turn instead of waiting for the upstream timeout.
+    """
+    if cancel is None:
+        return _stream_chat_once(model, messages, on_delta, tools, timeout, None)
+    box: dict[str, Any] = {}
+
+    def worker() -> None:
+        def guarded_delta(piece: str) -> None:
+            if not cancel.is_set():
+                on_delta(piece)
+
+        try:
+            box["result"] = _stream_chat_once(
+                model,
+                messages,
+                guarded_delta,
+                tools,
+                timeout,
+                cancel,
+                box,
+            )
+        except BaseException as exc:  # noqa: BLE001 - forwarded to the caller
+            box["error"] = exc
+
+    thread = threading.Thread(target=worker, name="llm-stream", daemon=True)
+    thread.start()
+    while True:
+        if cancel.is_set():
+            response = box.get("response")
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            return {"content": "", "tool_calls": [], "cancelled": True}
+        thread.join(0.05)
+        if not thread.is_alive():
+            break
+    if "error" in box:
+        raise box["error"]
+    return box.get("result") or {"content": "", "tool_calls": [], "cancelled": True}
 
 
 def test_model(model: dict[str, Any]) -> dict[str, Any]:
@@ -666,6 +733,15 @@ class AgentService:
         return {"ok": True, "entries": self.history(session_id)}
 
     # --------------------------------------------------------------- chat
+    def _wait_idle(self, conv: Conversation, timeout: float) -> bool:
+        """Wait until no run/command owns ``conv``; returns True when idle."""
+        deadline = time.time() + max(0.0, timeout)
+        while conv.busy or conv.loop_lock.locked() or conv.executing:
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.02)
+        return True
+
     def send(self, session_id: str, text: str) -> dict[str, Any]:
         text = (text or "").strip()
         if not text:
@@ -675,11 +751,14 @@ class AgentService:
             return {"ok": False, "error": "会话不存在，请先连接服务器"}
         conv = self.conversation(session_id)
         if conv.busy or conv.loop_lock.locked() or conv.executing:
-            return {"ok": False, "error": "AI 正在回复中，请稍候"}
+            if not (conv.cancel.is_set() and self._wait_idle(conv, 0.6)):
+                return {"ok": False, "error": "AI 正在回复中，请稍候"}
         if conv.pending:
             return {"ok": False, "error": "还有待确认的命令，请先处理"}
 
-        conv.cancel.clear()
+        # A fresh token per turn: an abandoned cancelled stream still holding
+        # the old token must never see a later send "un-cancel" it.
+        conv.cancel = threading.Event()
         conv.model = dict(self.store.get_model() or {}) or None
         conv.settings = dict(self.store.settings)
         conv.steps = 0
@@ -703,6 +782,10 @@ class AgentService:
             pending = list(conv.pending)
         for call_id in pending:
             self._resolve_pending(conv, call_id, "skip", "")
+        # Give the loop/command a moment to observe the token and release its
+        # locks before telling the UI it is idle, so the next message is not
+        # rejected with a stale "still replying" error.
+        self._wait_idle(conv, 0.8)
         self._emit_state(conv, busy=False)
         self.emit({"type": "cancelled", "session": session_id})
         return {"ok": True}
@@ -798,10 +881,12 @@ class AgentService:
         max_steps = int((conv.settings or self.store.settings).get("maxAgentSteps", 30))
         try:
             if not conv.env:
-                conv.env = self._probe_env(session)
+                probed = self._probe_env(session, conv.cancel)
+                if conv.cancel.is_set():
+                    return
+                conv.env = probed
             while conv.steps < max_steps:
                 if conv.cancel.is_set():
-                    self.emit({"type": "cancelled", "session": session_id})
                     return
                 conv.steps += 1
                 model = conv.model or self.store.get_model()
@@ -817,7 +902,6 @@ class AgentService:
                     cancel=conv.cancel,
                 )
                 if conv.cancel.is_set():
-                    self.emit({"type": "cancelled", "session": session_id})
                     return
                 content = result["content"]
                 tool_calls = result["tool_calls"]
@@ -841,8 +925,20 @@ class AgentService:
                     return
 
                 auto, pending = self._plan_calls(conv, tool_calls)
+                if conv.cancel.is_set():
+                    # The turn was stopped during safety review: settle any
+                    # already-planned approvals as skipped so no stale pending
+                    # command blocks the next message.
+                    with conv.decision_lock:
+                        leftover = list(conv.pending)
+                    for call_id in leftover:
+                        self._resolve_pending(conv, call_id, "skip", "")
+                    self._persist(conv)
+                    return
                 self._persist(conv)
                 for call in auto:
+                    if conv.cancel.is_set():
+                        return
                     self._execute_call(conv, call)
                 if pending:
                     self._emit_state(conv, busy=False)
@@ -862,10 +958,12 @@ class AgentService:
         finally:
             self._emit_state(conv, busy=False)
 
-    def _probe_env(self, session: Any) -> str:
+    def _probe_env(self, session: Any, cancel: threading.Event | None = None) -> str:
         try:
             shell = session.agent_shell()
-            result = shell.run("uname -srm 2>/dev/null; whoami; pwd", timeout=10)
+            result = shell.run("uname -srm 2>/dev/null; whoami; pwd", timeout=10, cancel=cancel)
+            if result.get("cancelled"):
+                return "未知"
             text = (result.get("output") or "").strip().replace("\n", " / ")
             return text or "未知"
         except Exception as exc:  # noqa: BLE001
@@ -904,6 +1002,9 @@ class AgentService:
         auto: list[dict[str, Any]] = []
         pending: list[dict[str, Any]] = []
         for call in tool_calls:
+            if conv.cancel.is_set():
+                conv.messages.append(conv.tool_message(call["id"], "用户取消了这条命令，未执行。"))
+                continue
             function = call.get("function") or {}
             tool_name = str(function.get("name") or "")
             if tool_name != "run_command":
@@ -941,8 +1042,14 @@ class AgentService:
                         explanation,
                         cancel=conv.cancel,
                     )
+                    if conv.cancel.is_set():
+                        conv.messages.append(conv.tool_message(call["id"], "用户取消了这条命令，未执行。"))
+                        continue
             elif approval == "auto":
                 safe = not dangerous
+            if conv.cancel.is_set():
+                conv.messages.append(conv.tool_message(call["id"], "用户取消了这条命令，未执行。"))
+                continue
             meta = {
                 "command": command,
                 "explanation": explanation,
@@ -1082,7 +1189,22 @@ class AgentService:
         timeout = float((conv.settings or self.store.settings).get("commandTimeout", 90))
         try:
             shell = session.agent_shell()
-            result = shell.run(command, timeout=timeout)
+            result = shell.run(command, timeout=timeout, cancel=conv.cancel)
+            if result.get("cancelled"):
+                meta.update(status="skipped", output="用户取消了这条命令。", exitCode=None)
+                self.emit(
+                    {
+                        "type": "tool_update",
+                        "session": conv.session_id,
+                        "callId": call_id,
+                        "status": "skipped",
+                        "output": "",
+                        "exitCode": None,
+                    }
+                )
+                conv.messages.append(conv.tool_message(call_id, "用户取消了这条命令，未执行。"))
+                self._persist(conv)
+                return
             output = result.get("output") or ""
             exit_code = result.get("exitCode")
             status = "timeout" if result.get("timedOut") else ("done" if exit_code == 0 else "error")

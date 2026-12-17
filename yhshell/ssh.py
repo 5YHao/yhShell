@@ -480,7 +480,18 @@ class Session:
         channel = self._channel
         if channel is None or self.status != STATUS_CONNECTED:
             raise OSError("SSH 连接已断开")
-        channel.send(data)
+        self._send_channel(channel, data)
+
+    @staticmethod
+    def _send_channel(channel: Any, data: bytes) -> None:
+        """Write all of ``data``: paramiko's ``Channel.send`` may send less."""
+        offset = 0
+        total = len(data)
+        while offset < total:
+            sent = channel.send(data[offset:])
+            if not sent:
+                raise OSError("SSH 连接已断开")
+            offset += sent
 
     def _transfer_finished(self, transfer: ZmodemTransfer) -> None:
         with self._lock:
@@ -586,7 +597,12 @@ class Session:
             if pending and not self._is_noise(pending):
                 self._out += pending
 
-    def agent_wait_for(self, pattern: "re.Pattern[str]", deadline: float) -> tuple[Any, str]:
+    def agent_wait_for(
+        self,
+        pattern: "re.Pattern[str]",
+        deadline: float,
+        cancel: threading.Event | None = None,
+    ) -> tuple[Any, str]:
         """Wait for a marker in the shared stream; returns (match, buffer)."""
         with self._agent_cond:
             while True:
@@ -596,6 +612,9 @@ class Session:
                     # Keep whatever follows the marker (usually the new prompt).
                     self._agent_buf = text[match.end():]
                     return match, text
+                if cancel is not None and cancel.is_set():
+                    self._agent_buf = ""
+                    return None, text
                 remaining = deadline - time.time()
                 if remaining <= 0 or self._closed.is_set():
                     self._agent_buf = ""
@@ -662,7 +681,7 @@ class Session:
         if channel is None or self.status != STATUS_CONNECTED:
             return False
         try:
-            channel.send(data.encode("utf-8", "replace"))
+            self._send_channel(channel, data.encode("utf-8", "replace"))
             return True
         except Exception as exc:  # noqa: BLE001
             if not self._closed.is_set():
@@ -684,7 +703,10 @@ class Session:
         channel = self._channel
         if channel is None or self.status != STATUS_CONNECTED:
             raise RuntimeError("SSH 连接已断开")
-        channel.send(data.encode("utf-8", "replace"))
+        try:
+            self._send_channel(channel, data.encode("utf-8", "replace"))
+        except OSError as exc:
+            raise RuntimeError(str(exc)) from exc
 
     def resize(self, cols: int, rows: int) -> None:
         self.cols = max(20, int(cols or 120))
@@ -926,7 +948,12 @@ class TerminalShell:
             pass
 
     # ---------------------------------------------------------------- run
-    def run(self, command: str, timeout: float = 90.0) -> dict[str, Any]:
+    def run(
+        self,
+        command: str,
+        timeout: float = 90.0,
+        cancel: threading.Event | None = None,
+    ) -> dict[str, Any]:
         command = (command or "").strip("\n")
         if not command.strip():
             raise ValueError("命令为空")
@@ -936,11 +963,25 @@ class TerminalShell:
         unfinished = self._unfinished_syntax(command)
         if unfinished:
             raise ValueError(unfinished)
+        if cancel is not None and cancel.is_set():
+            return {
+                "output": "",
+                "exitCode": -1,
+                "timedOut": False,
+                "cancelled": True,
+            }
         timeout = max(5.0, float(timeout))
         session = self._session
 
         with self._run_lock:
             self._wait_ready(self.PROMPT_WAIT)
+            if cancel is not None and cancel.is_set():
+                return {
+                    "output": "",
+                    "exitCode": -1,
+                    "timedOut": False,
+                    "cancelled": True,
+                }
 
             token = uuid.uuid4().hex[:8]
             start = f"__YHS_{token}_START__"
@@ -961,7 +1002,7 @@ class TerminalShell:
             try:
                 session.send_raw(start_line + "\n" + command + "\n" + end_line + "\n")
                 pattern = re.compile(re.escape(end) + r"\s+(-?\d+)")
-                match, text = session.agent_wait_for(pattern, time.time() + timeout)
+                match, text = session.agent_wait_for(pattern, time.time() + timeout, cancel)
             finally:
                 with session._agent_cond:
                     session._ui_filter = False
@@ -969,6 +1010,17 @@ class TerminalShell:
                 session.flush_ui()
 
             if match is None:
+                if cancel is not None and cancel.is_set():
+                    partial = self._clean_output(text, start, command, noise, prompt)
+                    self._interrupt()
+                    if partial:
+                        partial += "\n"
+                    return {
+                        "output": partial + "[命令已取消]",
+                        "exitCode": -1,
+                        "timedOut": False,
+                        "cancelled": True,
+                    }
                 if session.status != STATUS_CONNECTED or session._closed.is_set():
                     raise RuntimeError("SSH 连接已断开")
                 partial = self._clean_output(text, start, command, noise, prompt)

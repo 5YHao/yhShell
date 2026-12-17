@@ -3386,7 +3386,12 @@
   }
 
   async function stopAgent() {
-    if (state.chat.sessionId) await call('agent_cancel', state.chat.sessionId);
+    const tab = state.chat;
+    if (!tab.sessionId) return;
+    const res = await call('agent_cancel', tab.sessionId);
+    if (res && res.ok) {
+      withChat(tab, () => setChatBusy(false));
+    }
   }
 
   async function clearChat() {

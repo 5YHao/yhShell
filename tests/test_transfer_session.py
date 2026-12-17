@@ -25,11 +25,15 @@ class FakeChannel:
         self.inbox: "queue.Queue[bytes]" = queue.Queue()
         self.peer_link: zmodem.Link | None = None
         self.closed = False
+        self.send_limit: int | None = None
 
     def send(self, data: bytes) -> int:
+        payload = bytes(data)
+        if self.send_limit is not None:
+            payload = payload[: self.send_limit]
         if self.peer_link is not None:
-            self.peer_link.feed(bytes(data))
-        return len(data)
+            self.peer_link.feed(payload)
+        return len(payload)
 
     def recv(self, count: int) -> bytes:
         while True:
@@ -223,6 +227,48 @@ class TransferSessionTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
         saved = os.path.join(remote_dir, "local.txt")
+        self.assertTrue(os.path.exists(saved))
+        with open(saved, "rb") as handle:
+            self.assertEqual(handle.read(), payload)
+        self._close(session)
+
+    def test_upload_with_partial_channel_sends(self) -> None:
+        payload = os.urandom(400_000)
+        source = os.path.join(self.tmp, "large.bin")
+        with open(source, "wb") as handle:
+            handle.write(payload)
+        remote_dir = os.path.join(self.tmp, "remote-partial")
+        os.makedirs(remote_dir, exist_ok=True)
+
+        session = self._session({"confirm": False, "downloadDir": self.tmp, "overwrite": False})
+        channel = session._channel
+        peer_link = zmodem.Link(channel.feed)  # type: ignore[union-attr]
+        channel.peer_link = peer_link  # type: ignore[attr-defined]
+        channel.send_limit = 1000  # paramiko returns partial writes on a tight window
+
+        receiver = zmodem.Receiver(peer_link, directory=remote_dir)
+        errors: list[BaseException] = []
+
+        def run_peer() -> None:
+            try:
+                receiver.run(None)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        peer_thread = threading.Thread(target=run_peer, daemon=True)
+        peer_thread.start()
+
+        prompt = wait_for(lambda: (session.transfer_snapshot() or {}).get("phase") == "prompt")
+        self.assertTrue(prompt, session.transfer_snapshot())
+        self.assertTrue(session.transfer_accept({"files": [source]}))
+        done = wait_for(lambda: (session.transfer_snapshot() or {}).get("phase") in ("done", "error"), 60)
+        self.assertTrue(done, session.transfer_snapshot())
+        snapshot = session.transfer_snapshot() or {}
+        self.assertEqual(snapshot["phase"], "done", snapshot)
+        peer_thread.join(10)
+        self.assertEqual(errors, [])
+
+        saved = os.path.join(remote_dir, "large.bin")
         self.assertTrue(os.path.exists(saved))
         with open(saved, "rb") as handle:
             self.assertEqual(handle.read(), payload)
