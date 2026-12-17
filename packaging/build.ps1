@@ -40,6 +40,24 @@ function Stop-DistProcesses {
     }
 }
 
+function Set-InstallerElevatedManifest {
+    # Inno Setup's setup loader defaults to an asInvoker manifest and extracts
+    # itself to %TEMP% before elevating. On machines where a standard token
+    # cannot create that temp directory (for example sandboxed/restricted
+    # profiles), Setup fails before any UAC prompt. Patch the same-length
+    # manifest placeholder so Windows elevates before the loader runs.
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $oldText = 'level="asInvoker"            uiAccess'
+    $newText = 'level="requireAdministrator" uiAccess'
+    if ($oldText.Length -ne $newText.Length) { throw 'Installer manifest patch length mismatch.' }
+    $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    $text = $latin1.GetString($bytes)
+    if ($text.Contains($newText)) { return }
+    if (-not $text.Contains($oldText)) { throw 'Unable to locate installer asInvoker manifest.' }
+    [System.IO.File]::WriteAllBytes($Path, $latin1.GetBytes($text.Replace($oldText, $newText)))
+}
+
 function New-DistributionZip {
     param([string]$SourceDir, [string]$DestinationPath)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -107,9 +125,25 @@ if (-not $SkipInstaller) {
         'C:\Program Files\Inno Setup 7\ISCC.exe'
     ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
     if (-not $compiler) { throw 'Portable ZIP built. Install Inno Setup 6.3+ or pass -IsccPath; use -SkipInstaller for ZIP only.' }
-    & $compiler "/DMyAppVersion=$Version" "/DMySourceDir=$Dist" "/DMyOutputDir=$DistRoot" (Join-Path $Root 'packaging\yhShell.iss')
-    if ($LASTEXITCODE -ne 0) { throw 'Inno Setup build failed.' }
-    $installer = Get-Item (Join-Path $DistRoot "yhShell-Setup-$Version-windows-x64.exe")
+    $setupPath = Join-Path $DistRoot "yhShell-Setup-$Version-windows-x64.exe"
+    $isccArgs = @(
+        "/DMyAppVersion=$Version",
+        "/DMySourceDir=$Dist",
+        "/DMyOutputDir=$DistRoot",
+        (Join-Path $Root 'packaging\yhShell.iss')
+    )
+    $compiled = $false
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        & $compiler @isccArgs
+        if ($LASTEXITCODE -eq 0) { $compiled = $true; break }
+        if ($attempt -lt 3) {
+            Write-Host "Inno Setup compile failed (attempt $attempt/3), retrying in 2s..."
+            Start-Sleep -Seconds 2
+        }
+    }
+    if (-not $compiled) { throw 'Inno Setup build failed.' }
+    Set-InstallerElevatedManifest -Path $setupPath
+    $installer = Get-Item $setupPath
     $ihash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     Add-Content -LiteralPath $Sha -Value "$ihash  $($installer.Name)" -Encoding ASCII
 }

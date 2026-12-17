@@ -20,15 +20,22 @@ class AppLockTests(unittest.TestCase):
     def make_api(self) -> Api:
         return Api(Store(self.directory), auto_sync=False, auto_update=False)
 
-    def test_first_run_has_no_password(self) -> None:
+    def test_first_run_requires_password_setup(self) -> None:
         api = self.make_api()
         state = api.auth_state()
         self.assertTrue(state["ok"])
         self.assertFalse(state["configured"])
-        self.assertFalse(state["locked"])
+        self.assertTrue(state["locked"])
         boot = api.bootstrap()
         self.assertTrue(boot["ok"])
-        self.assertNotIn("locked", boot)
+        self.assertTrue(boot["locked"])
+        self.assertFalse(boot["configured"])
+        self.assertNotIn("hosts", boot)
+        self.assertTrue(api.setup_password("secret123", "secret123")["ok"])
+        self.assertFalse(api.auth_state()["locked"])
+        full = api.bootstrap()
+        self.assertNotIn("locked", full)
+        self.assertIn("hosts", full)
 
     def test_setup_validates_and_stores_only_hash(self) -> None:
         api = self.make_api()

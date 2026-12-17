@@ -33,10 +33,18 @@ AppPublisher=5YHao
 AppPublisherURL=https://github.com/5YHao/yhShell
 AppSupportURL=https://github.com/5YHao/yhShell/issues
 AppUpdatesURL=https://github.com/5YHao/yhShell/releases
-DefaultDirName={localappdata}\Programs\yhShell
+DefaultDirName={autopf}\yhShell
 DefaultGroupName=yhShell
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
+; Always show the destination page, including when upgrading an existing install.
+DisableDirPage=no
+; Reuse the previous installation directory on reinstall/upgrade so the
+; destination page opens on the existing directory (still editable by user).
+UsePreviousAppDir=yes
+; The installer bootstrapper must extract itself into %TEMP% before any script
+; runs. Request elevation up front so Windows shows UAC automatically and the
+; extraction never depends on a restricted standard-user token.
+PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0

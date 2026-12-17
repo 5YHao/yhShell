@@ -129,10 +129,11 @@ class Api:
     # ----------------------------------------------------------- app lock
     @_guard
     def auth_state(self) -> dict[str, Any]:
+        configured = self._store.has_password()
         return {
             "ok": True,
-            "configured": self._store.has_password(),
-            "locked": not self._unlocked,
+            "configured": configured,
+            "locked": (not configured) or (not self._unlocked),
         }
 
     @_guard
@@ -161,11 +162,14 @@ class Api:
     # ----------------------------------------------------------- bootstrap
     @_guard
     def bootstrap(self) -> dict[str, Any]:
-        if not self._unlocked:
+        configured = self._store.has_password()
+        # No password configured yet also counts as locked: the UI must show
+        # the first-run setup screen before the app can be used.
+        if not configured or not self._unlocked:
             return {
                 "ok": True,
                 "locked": True,
-                "configured": self._store.has_password(),
+                "configured": configured,
                 "theme": self._store.settings.get("theme", "light"),
             }
         state = self._store.public_state()

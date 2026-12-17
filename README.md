@@ -212,7 +212,7 @@ node tests/test_updates_ui.mjs
 产物位于 `dist/`（不加入 Git）：
 
 - `yhShell-<版本>-windows-x64.zip`：解压整个压缩包后双击 `yhShell.exe`，不要只复制 EXE，必须保留 `_internal`。
-- `yhShell-Setup-<版本>-windows-x64.exe`：按当前 Windows 用户安装，无需管理员权限；默认安装到 `%LOCALAPPDATA%\Programs\yhShell`，带开始菜单和可选桌面快捷方式。
+- `yhShell-Setup-<版本>-windows-x64.exe`：双击后由 Windows 自动请求管理员权限（UAC），安装时可选择安装路径，默认安装到 `Program Files\yhShell`。带开始菜单和可选桌面快捷方式。
 - `SHA256SUMS.txt`：两个发行文件的 SHA256，用 `Get-FileHash -Algorithm SHA256 <文件>` 核对。
 
 两种形式均内置 Python 运行时，用户无需安装 Python，但要求 **Windows 10/11 x64、.NET Framework 4.8+、WebView2 Evergreen Runtime**。安装器检测 WebView2，缺少时提示并提供官方网页入口，不内置/自动下载运行时，离线安装前请自行准备依赖。当前构建未做代码签名，Windows 可能提示未知发布者，校验和不等于发行签名。
