@@ -712,15 +712,37 @@ async function main() {
     document.querySelector('#model-name').value = '\u6df1\u5ea6\u6c42\u7d22\u5907\u7528';
   });
   await page.click('#btn-fetch-models');
-  await page.waitForFunction("document.querySelectorAll('#model-picker .model-option').length > 0", { timeout: 10000 });
+  await page.waitForFunction(
+    "document.querySelectorAll('#model-picker .model-option input[type=\"checkbox\"]').length > 0",
+    { timeout: 10000 }
+  );
   await sleep(300);
-  const pickerState = await page.evaluate(() => ({
-    options: document.querySelectorAll('#model-picker .model-option').length,
+  const pickerInitial = await page.evaluate(() => ({
+    options: document.querySelectorAll('#model-picker .model-option input[type="checkbox"]').length,
+    checked: document.querySelectorAll('#model-picker .model-option input[type="checkbox"]:checked').length,
     count: document.querySelector('#model-selected-count').textContent,
     hint: document.querySelector('#model-pick-hint').textContent,
   }));
   await clearToasts(page);
   await shot(page, '8-provider-modal.png');
+  await page.click('#btn-models-select-all');
+  const pickerAfterSelectAll = await page.evaluate(
+    () => document.querySelectorAll('#model-picker .model-option input[type="checkbox"]:checked').length
+  );
+  await page.click('#btn-models-clear');
+  const pickerAfterClear = await page.evaluate(
+    () => document.querySelectorAll('#model-picker .model-option input[type="checkbox"]:checked').length
+  );
+  await page.evaluate(() => {
+    const first = document.querySelector('#model-picker .model-option input[type="checkbox"]');
+    if (first) first.click();
+  });
+  const pickerState = await page.evaluate(() => ({
+    options: document.querySelectorAll('#model-picker .model-option input[type="checkbox"]').length,
+    checked: document.querySelectorAll('#model-picker .model-option input[type="checkbox"]:checked').length,
+    count: document.querySelector('#model-selected-count').textContent,
+    hint: document.querySelector('#model-pick-hint').textContent,
+  }));
   await page.click('#model-form button[type="submit"]');
   await page.waitForFunction("document.querySelector('#model-modal').classList.contains('hidden')", { timeout: 8000 });
   await sleep(250);
@@ -1056,6 +1078,9 @@ async function main() {
     afterReset,
     afterDelete,
     snippetShortcut,
+    pickerInitial,
+    pickerAfterSelectAll,
+    pickerAfterClear,
     pickerState,
     modelSelect,
     manualAddCount,
@@ -1142,14 +1167,20 @@ async function main() {
     afterReset.note !== '含端口映射与启动时间' ||
     afterDelete !== false ||
     !snippetShortcut ||
+    pickerInitial.options !== 3 ||
+    pickerInitial.checked !== 0 ||
+    !pickerInitial.count.includes('0 / 3') ||
+    pickerAfterSelectAll !== 3 ||
+    pickerAfterClear !== 0 ||
     pickerState.options !== 3 ||
-    !pickerState.count.includes('3') ||
+    pickerState.checked !== 1 ||
+    !pickerState.count.includes('1 / 3') ||
     modelSelect.groups.join(',') !== 'DeepSeek,本地 Ollama' ||
     modelSelect.options.length !== 3 ||
     modelSelect.active !== 'p1::deepseek-chat' ||
     manualAddCount !== 4 ||
     providersAfterSave !== 3 ||
-    savedModels.length !== 3 ||
+    savedModels.length !== 1 ||
     savedModels[0] !== 'deepseek-chat' ||
     !transferPrompt.title.includes('接收文件') ||
     transferPrompt.accept !== '开始接收' ||

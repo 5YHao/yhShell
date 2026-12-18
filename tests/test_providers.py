@@ -467,7 +467,7 @@ class ChatClientTests(unittest.TestCase):
 
 
 class SyncModelsTests(unittest.TestCase):
-    """The automatic refresh replaces the whole list with the upstream one."""
+    """Refresh updates the catalogue without changing the user's checked models."""
 
     def setUp(self) -> None:
         self.directory = tempfile.mkdtemp(prefix="yhshell-sync-")
@@ -477,14 +477,25 @@ class SyncModelsTests(unittest.TestCase):
             {"name": "Local", "baseUrl": "http://127.0.0.1:1/v1", "models": ["old-model"]}
         )
 
-    def test_sync_replaces_every_model(self) -> None:
+    def test_sync_refreshes_catalogue_and_keeps_selection(self) -> None:
         changed = self.store.sync_provider_models(self.provider_id, ["a", "b"])
         provider = self.store.get_provider(self.provider_id)
         self.assertTrue(changed)
-        self.assertEqual(provider["models"], ["a", "b"])
-        self.assertEqual(provider["modelOptions"], ["a", "b"])
+        self.assertEqual(provider["models"], ["old-model"])
+        self.assertEqual(provider["modelOptions"], ["a", "b", "old-model"])
         self.assertGreater(provider["lastSync"], 0)
-        self.assertEqual(self.store.public_state()["activeModelId"], model_ref(self.provider_id, "a"))
+        self.assertEqual(self.store.public_state()["activeModelId"], model_ref(self.provider_id, "old-model"))
+
+    def test_sync_does_not_auto_select_all(self) -> None:
+        provider_id = self.store.upsert_provider(
+            {"name": "Empty", "baseUrl": "http://127.0.0.1:1/v1"}
+        )
+        changed = self.store.sync_provider_models(provider_id, ["a", "b"])
+        provider = self.store.get_provider(provider_id)
+        self.assertTrue(changed)
+        self.assertEqual(provider["models"], [])
+        self.assertEqual(provider["modelOptions"], ["a", "b"])
+        self.assertNotIn("a", [model["model"] for model in self.store.public_state()["models"]])
 
     def test_sync_is_idempotent(self) -> None:
         self.store.sync_provider_models(self.provider_id, ["a", "b"])
@@ -493,12 +504,22 @@ class SyncModelsTests(unittest.TestCase):
     def test_empty_catalogue_does_not_wipe_models(self) -> None:
         self.assertFalse(self.store.sync_provider_models(self.provider_id, []))
         self.assertEqual(self.store.get_provider(self.provider_id)["models"], ["old-model"])
+        self.assertEqual(self.store.get_provider(self.provider_id)["modelOptions"], ["old-model"])
 
     def test_active_model_survives_when_still_advertised(self) -> None:
-        self.store.sync_provider_models(self.provider_id, ["a", "b"])
+        self.store.upsert_provider(
+            {
+                "id": self.provider_id,
+                "name": "Local",
+                "baseUrl": "http://127.0.0.1:1/v1",
+                "models": ["a", "b"],
+                "modelOptions": ["a", "b"],
+            }
+        )
         self.store.set_active_model(model_ref(self.provider_id, "b"))
         self.store.sync_provider_models(self.provider_id, ["c", "b"])
         self.assertEqual(self.store.public_state()["activeModelId"], model_ref(self.provider_id, "b"))
+        self.assertEqual(self.store.get_provider(self.provider_id)["models"], ["a", "b"])
 
     def test_sync_hours_setting_defaults_and_clamps(self) -> None:
         self.assertEqual(self.store.settings["modelSyncHours"], 24)
@@ -527,12 +548,14 @@ class AutoSyncTests(unittest.TestCase):
             {"name": "Local", "baseUrl": self.base + "/v1", "apiKey": "sk-sync", "models": ["old-model"]}
         )
 
-    def test_force_sync_updates_all_models(self) -> None:
+    def test_force_sync_refreshes_catalogue_only(self) -> None:
         result = self.api.sync_all_models()
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["synced"], 1)
-        self.assertEqual(self.store.get_provider(self.provider_id)["models"], ["a", "b"])
-        self.assertTrue(any(model["model"] == "a" for model in result["models"]))
+        provider = self.store.get_provider(self.provider_id)
+        self.assertEqual(provider["models"], ["old-model"])
+        self.assertEqual(provider["modelOptions"], ["a", "b", "old-model"])
+        self.assertEqual([model["model"] for model in result["models"]], ["old-model"])
 
     def test_due_sync_skips_fresh_providers(self) -> None:
         self.store.sync_provider_models(self.provider_id, ["old-model"])
@@ -560,7 +583,7 @@ class AutoSyncTests(unittest.TestCase):
         self.assertNotIn("deepseek-chat", [model for model in deepseek["models"]])
         self.assertFalse(self.api._syncable(deepseek))
 
-    def test_saving_provider_without_models_fetches_in_background(self) -> None:
+    def test_saving_provider_without_models_fetches_catalogue_in_background(self) -> None:
         provider_id = self.store.upsert_provider(
             {"name": "Saved empty", "baseUrl": self.base + "/v1", "apiKey": "sk-bg"}
         )
@@ -569,9 +592,11 @@ class AutoSyncTests(unittest.TestCase):
             {"id": provider_id, "name": "Saved empty", "baseUrl": self.base + "/v1", "apiKey": "sk-bg"}
         )
         deadline = time.time() + 5
-        while time.time() < deadline and not self.store.get_provider(provider_id)["models"]:
+        while time.time() < deadline and "b" not in self.store.get_provider(provider_id)["modelOptions"]:
             time.sleep(0.05)
-        self.assertEqual(self.store.get_provider(provider_id)["models"], ["a", "b"])
+        provider = self.store.get_provider(provider_id)
+        self.assertEqual(provider["modelOptions"], ["a", "b"])
+        self.assertEqual(provider["models"], [])
 
 
 class BridgeTests(unittest.TestCase):

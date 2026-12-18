@@ -563,9 +563,15 @@ class Api:
     def save_provider(self, payload: dict[str, Any]) -> dict[str, Any]:
         provider_id = self._store.upsert_provider(payload or {})
         provider = self._store.get_provider(provider_id)
-        # Saved without a model list (e.g. the user only filled the key): pull the
-        # catalogue in the background so the provider becomes usable by itself.
-        if provider is not None and not provider["models"] and self._syncable(provider):
+        # Saved without any models or catalogue (e.g. the user only filled the
+        # key): pull the catalogue in the background so the provider's edit
+        # dialog has options to pick from.  Nothing is selected automatically.
+        if (
+            provider is not None
+            and not provider["models"]
+            and not provider["modelOptions"]
+            and self._syncable(provider)
+        ):
             threading.Thread(
                 target=self._sync_new_provider,
                 args=(provider_id,),

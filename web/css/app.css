@@ -1732,8 +1732,19 @@ kbd {
   font-family: var(--mono);
   color: var(--muted);
   user-select: none;
+  cursor: pointer;
 }
-.model-option-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-option:hover { background: rgba(91, 157, 255, 0.06); color: var(--text); }
+.model-option.selected { color: var(--text); }
+.model-option input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.model-option-id { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-option-add {
   width: 100%;
   justify-content: center;
@@ -1747,6 +1758,7 @@ kbd {
 .model-option-add:hover { border-color: var(--accent); background: rgba(91, 157, 255, 0.08); }
 .models-pick-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 7px; }
 .models-pick-foot .field-hint { margin: 0; }
+.models-pick-bulk { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 .model-tag.more { cursor: default; color: var(--muted-dim); }
 .model-tag.more:hover { color: var(--muted-dim); border-color: var(--border); }
 

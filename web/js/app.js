@@ -4061,7 +4061,7 @@
     const hint = $('#model-sync-hint');
     if (hint) {
       hint.textContent = hours > 0
-        ? '到期自动从上游刷新，无需手动获取'
+        ? '到期自动刷新可选模型列表，不会改动已勾选的模型'
         : '已关闭自动同步；仍可在供应商里手动「获取模型」';
     }
   }
@@ -4088,7 +4088,7 @@
         7000
       );
     } else if (res.synced) {
-      toast(`已同步 ${res.synced} 个供应商的模型列表`, 'success', 3200);
+      toast(`已刷新 ${res.synced} 个供应商的可选模型列表`, 'success', 3200);
     } else {
       toast('没有可同步的供应商：先填写 API Key', 'info', 4000);
     }
@@ -4205,7 +4205,7 @@
       const count = provider.models.length;
       const meta = [
         provider.baseUrl,
-        count ? `共 ${count} 个模型` : '暂无模型',
+        count ? `已选 ${count} 个模型` : '未选模型',
         formatSyncAge(provider.lastSync),
       ].join(' · ');
       info.appendChild(el('div', 'model-meta', meta));
@@ -4292,8 +4292,10 @@
 
   const picker = {
     models: [],
+    selected: [],
     fetched: [],
     endpoint: '',
+    lastSync: 0,
   };
 
   function uniqueModels(values) {
@@ -4304,13 +4306,54 @@
     return out;
   }
 
+  function visiblePickerModels() {
+    const filter = ($('#model-filter').value || '').trim().toLowerCase();
+    return picker.models.filter((id) => !filter || id.toLowerCase().includes(filter));
+  }
+
+  function pickerFilterActive() {
+    return Boolean(($('#model-filter').value || '').trim());
+  }
+
   function updatePickerSummary() {
     const total = picker.models.length;
-    $('#model-count').textContent = total ? `共 ${total} 个模型` : '';
+    const visible = total ? visiblePickerModels() : [];
+    const selectedCount = picker.models.filter((id) => picker.selected.includes(id)).length;
+    $('#model-count').textContent = total ? `共 ${total} 个可选模型` : '';
     $('#model-selected-count').textContent = total
-      ? `获取后自动全部加入（${total} 个），无需逐个勾选`
+      ? `已选 ${selectedCount} / ${total} 个模型`
       : '还没有模型；保存后这个供应商暂时不能用于对话';
     $('#model-pick-foot').classList.toggle('hidden', !total);
+    const selectAll = $('#btn-models-select-all');
+    if (selectAll) {
+      selectAll.disabled = !visible.some((id) => !picker.selected.includes(id));
+      selectAll.title = pickerFilterActive() ? '全选当前筛选结果' : '全选全部模型';
+    }
+    const clear = $('#btn-models-clear');
+    if (clear) {
+      clear.disabled = !visible.some((id) => picker.selected.includes(id));
+      clear.title = pickerFilterActive() ? '取消当前筛选结果的勾选' : '取消全部勾选';
+    }
+  }
+
+  function togglePickerModel(id, checked) {
+    if (checked) {
+      if (!picker.selected.includes(id)) picker.selected.push(id);
+    } else {
+      picker.selected = picker.selected.filter((item) => item !== id);
+    }
+  }
+
+  function setVisiblePickerSelected(selected) {
+    const visible = visiblePickerModels();
+    if (selected) {
+      visible.forEach((id) => {
+        if (!picker.selected.includes(id)) picker.selected.push(id);
+      });
+    } else {
+      picker.selected = picker.selected.filter((id) => !visible.includes(id));
+    }
+    renderModelPicker();
   }
 
   function renderModelPicker() {
@@ -4322,7 +4365,7 @@
     if (!picker.models.length) {
       box.classList.add('empty');
       box.appendChild(
-        el('p', 'picker-empty', '还没有模型。填好 Base URL 与 API Key 后点上方「获取模型」，上游模型会自动全部加入。')
+        el('p', 'picker-empty', '还没有模型。填好 Base URL 与 API Key 后点上方「获取模型」，再勾选要使用的模型。')
       );
     } else if (!visible.length) {
       box.classList.add('empty');
@@ -4330,7 +4373,19 @@
     } else {
       box.classList.remove('empty');
       visible.forEach((id) => {
-        const row = el('div', 'model-option');
+        const checked = picker.selected.includes(id);
+        const row = el('label', 'model-option' + (checked ? ' selected' : ''));
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.className = 'model-option-check';
+        checkbox.checked = checked;
+        checkbox.value = id;
+        checkbox.addEventListener('change', () => {
+          togglePickerModel(id, checkbox.checked);
+          row.classList.toggle('selected', checkbox.checked);
+          updatePickerSummary();
+        });
+        row.appendChild(checkbox);
         row.appendChild(el('span', 'model-option-id', id));
         box.appendChild(row);
       });
@@ -4344,6 +4399,7 @@
       add.title = '上游没有返回这个模型时，可以手动加进来';
       add.addEventListener('click', () => {
         if (!picker.models.includes(rawFilter)) picker.models.push(rawFilter);
+        if (!picker.selected.includes(rawFilter)) picker.selected.push(rawFilter);
         renderModelPicker();
       });
       box.appendChild(add);
@@ -4353,11 +4409,13 @@
 
   function resetPicker() {
     picker.models = [];
+    picker.selected = [];
     picker.fetched = [];
     picker.endpoint = '';
+    picker.lastSync = 0;
     $('#model-filter').value = '';
     $('#model-filter').classList.add('hidden');
-    $('#model-pick-hint').textContent = '点「获取模型」请求上游 /models；成功后全部模型自动加入，无需逐个勾选。';
+    $('#model-pick-hint').textContent = '点「获取模型」请求上游 /models，再勾选要使用的模型；支持全选 / 取消全选。';
     renderModelPicker();
   }
 
@@ -4382,9 +4440,11 @@
         ? `已保存 Key（${provider.keyHint}），留空则保持不变`
         : '还没有设置 API Key；本地 http 地址可以留空';
       picker.models = uniqueModels([...provider.modelOptions, ...provider.models]);
+      picker.selected = uniqueModels(provider.models || []);
+      picker.lastSync = provider.lastSync || 0;
       if (picker.models.length) {
         $('#model-filter').classList.remove('hidden');
-        $('#model-pick-hint').textContent = `当前保存了 ${picker.models.length} 个模型；重新「获取模型」会以上游列表整体刷新。`;
+        $('#model-pick-hint').textContent = `已选 ${picker.selected.length} / ${picker.models.length} 个模型；重新「获取模型」会刷新可选列表，并保留仍然存在的勾选。`;
       }
       renderModelPicker();
     }
@@ -4420,14 +4480,17 @@
     const fetched = res.models || [];
     picker.fetched = fetched;
     picker.endpoint = res.endpoint || '';
-    // The upstream catalogue is the truth: take it whole, no manual selection.
+    // Fetching only refreshes the catalogue: keep whatever the user had checked
+    // (those still advertised upstream) and let them tick models explicitly.
     picker.models = fetched.slice();
+    picker.selected = picker.selected.filter((id) => fetched.includes(id));
+    picker.lastSync = Math.floor(Date.now() / 1000);
     $('#model-filter').classList.remove('hidden');
     $('#model-pick-hint').textContent = res.endpoint
-      ? `${res.message || '获取成功'}（${res.endpoint}）· 已全部加入`
-      : `${res.message || '获取成功'} · 已全部加入`;
+      ? `${res.message || '获取成功'}（${res.endpoint}）· 请勾选要使用的模型`
+      : `${res.message || '获取成功'} · 请勾选要使用的模型`;
     renderModelPicker();
-    toast(`已从上游同步 ${fetched.length} 个模型`, 'success', 3200);
+    toast(`已获取 ${fetched.length} 个模型，请勾选要使用的模型`, 'success', 3200);
   }
 
   async function submitModelForm(event) {
@@ -4447,7 +4510,8 @@
       error.classList.remove('hidden');
       return;
     }
-    const models = uniqueModels(picker.models);
+    const catalog = uniqueModels(picker.models);
+    const models = catalog.filter((modelId) => picker.selected.includes(modelId));
     const payload = {
       id: id || '',
       name,
@@ -4456,8 +4520,8 @@
       temperature: Number($('#model-temp').value || 0.3),
       maxTokens: Number($('#model-tokens').value || 2048),
       models,
-      modelOptions: models,
-      lastSync: models.length ? Math.floor(Date.now() / 1000) : 0,
+      modelOptions: catalog,
+      lastSync: catalog.length ? picker.lastSync : 0,
     };
     const res = await call('save_provider', payload);
     if (!res || !res.ok) {
@@ -4470,8 +4534,9 @@
     renderProviderList();
     renderModels();
     updateComposerState();
-    if (models.length) toast(id ? `供应商已更新（${models.length} 个模型）` : `供应商已添加（${models.length} 个模型）`, 'success');
-    else toast('供应商已保存，但还没有模型；点「获取模型」即可自动加入', 'info', 5000);
+    if (models.length) toast(id ? `供应商已更新（已选 ${models.length} 个模型）` : `供应商已添加（已选 ${models.length} 个模型）`, 'success');
+    else if (catalog.length) toast('供应商已保存，但还没有勾选模型；点「编辑」勾选要使用的模型', 'info', 5000);
+    else toast('供应商已保存，但还没有模型；点「编辑」获取并勾选要使用的模型', 'info', 5000);
   }
 
   function applyPreset(key) {
@@ -4480,7 +4545,7 @@
     $('#model-name').value = preset.name;
     $('#model-baseurl').value = preset.baseUrl;
     if (!picker.models.length) {
-      $('#model-pick-hint').textContent = `已填入 ${preset.name} 的地址，填好 API Key 后点「获取模型」。`;
+      $('#model-pick-hint').textContent = `已填入 ${preset.name} 的地址，填好 API Key 后点「获取模型」并勾选要使用的模型。`;
     }
   }
 
@@ -4800,6 +4865,8 @@
     $('#model-filter').addEventListener('keydown', (event) => {
       if (event.key === 'Enter') event.preventDefault();
     });
+    $('#btn-models-select-all').addEventListener('click', () => setVisiblePickerSelected(true));
+    $('#btn-models-clear').addEventListener('click', () => setVisiblePickerSelected(false));
     $('#set-sync-hours').addEventListener('change', async (event) => {
       const hours = Number(event.target.value) || 0;
       const res = await call('save_settings', { modelSyncHours: hours });

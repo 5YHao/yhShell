@@ -764,11 +764,12 @@ class Store:
             self.save()
 
     def sync_provider_models(self, provider_id: str, models: Any, last_sync: float | None = None) -> bool:
-        """Replace a provider's whole model list with the upstream catalogue.
+        """Refresh the upstream catalogue without touching the user's picks.
 
-        This is what the automatic refresh uses: every model the endpoint
-        advertises becomes selectable, no per-model opt-in.  Returns whether the
-        list actually changed, so the UI only refreshes when needed.
+        Synchronisation only updates the selectable ``modelOptions`` list; the
+        models the user explicitly checked in ``models`` stay exactly as they
+        are, so an automatic refresh never selects everything on its own.
+        Returns whether the selectable list actually changed.
         """
         with self._lock:
             provider = self.get_provider(str(provider_id))
@@ -778,9 +779,12 @@ class Store:
             if not refreshed:
                 # An empty catalogue must never wipe a usable configuration.
                 return False
-            changed = refreshed != provider["models"]
-            provider["models"] = refreshed
-            provider["modelOptions"] = list(refreshed)
+            options = list(refreshed)
+            for model_name in provider.get("models") or []:
+                if model_name not in options:
+                    options.append(model_name)
+            changed = options != list(provider.get("modelOptions") or [])
+            provider["modelOptions"] = options
             provider["lastSync"] = int(last_sync if last_sync is not None else time.time())
             self._fix_active()
             self.save()

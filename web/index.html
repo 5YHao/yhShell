@@ -663,7 +663,7 @@
 
         <section class="settings-pane" data-pane="models">
           <div class="models-head">
-            <p class="field-hint">添加一个 OpenAI 兼容供应商（Base URL + API Key），点「获取模型」会向上游 <code>/models</code> 拉取并自动加入全部模型，无需逐个勾选；之后按设定的间隔自动刷新同步。</p>
+            <p class="field-hint">添加一个 OpenAI 兼容供应商（Base URL + API Key），点「获取模型」会向上游 <code>/models</code> 拉取可选列表，再勾选要使用的模型（支持全选 / 取消全选）；之后按设定的间隔自动刷新可选列表，不会改动已勾选的模型。</p>
             <button class="btn small primary" id="btn-add-provider">添加供应商</button>
           </div>
           <div class="models-syncbar">
@@ -792,11 +792,15 @@
             <button type="button" class="btn small ghost" id="btn-fetch-models">获取模型</button>
           </div>
         </div>
-        <p class="field-hint" id="model-pick-hint">点「获取模型」请求上游 /models；成功后全部模型自动加入，无需逐个勾选。</p>
+        <p class="field-hint" id="model-pick-hint">点「获取模型」请求上游 /models，再勾选要使用的模型；支持全选 / 取消全选。</p>
         <input id="model-filter" class="model-filter hidden" type="search" placeholder="搜索或输入模型 id…">
         <div class="model-picker" id="model-picker"></div>
         <div class="models-pick-foot hidden" id="model-pick-foot">
           <span class="field-hint" id="model-selected-count"></span>
+          <div class="models-pick-bulk">
+            <button type="button" class="btn small ghost" id="btn-models-select-all">全选</button>
+            <button type="button" class="btn small ghost" id="btn-models-clear">取消全选</button>
+          </div>
         </div>
       </div>
       <p class="form-error hidden" id="model-error"></p>
