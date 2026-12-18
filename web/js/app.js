@@ -3321,13 +3321,15 @@
       $('#composer-hint').textContent = '正在查看历史记录 · 可点上方「继续此对话」';
       return;
     }
-    $('#btn-ai-send').classList.toggle('hidden', busy);
+    $('#btn-ai-send').classList.remove('hidden');
+    $('#btn-ai-send').title = busy ? '发送并打断当前回复' : '发送';
     $('#btn-ai-stop').classList.toggle('hidden', !busy);
     $('#ai-input').disabled = !connected;
     if (!connected) {
       $('#composer-hint').textContent = session ? '会话已断开，无法执行命令' : '未连接会话';
     } else {
       updateCompositeHint();
+      if (busy) $('#composer-hint').textContent = 'AI 回复中 · 直接发送可打断并插话';
     }
   }
 
@@ -3356,9 +3358,11 @@
       toast('还没有可用模型：请在「设置 → AI 模型」获取并勾选模型', 'error', 6000);
       return;
     }
+    // Sending while the AI is replying is an interjection: the backend stops
+    // the current turn and answers this message next.
     if (state.chat.busy) {
-      toast('AI 正在回复中，请稍候或点击停止');
-      return;
+      finalizeStreaming();
+      removeTypingIndicator();
     }
     const bubble = appendUserMessage(text);
     input.value = '';

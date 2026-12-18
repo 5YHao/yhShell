@@ -742,6 +742,17 @@ class AgentService:
             time.sleep(0.02)
         return True
 
+    def _stop_run(self, conv: Conversation, timeout: float) -> bool:
+        """Cancel the current turn/pending commands and wait for it to settle."""
+        conv.cancel.set()
+        with conv.decision_lock:
+            dropped = list(conv.decisions)
+            conv.decisions.clear()
+            pending = list(conv.pending)
+        for call_id in pending + dropped:
+            self._resolve_pending(conv, call_id, "skip", "")
+        return self._wait_idle(conv, timeout)
+
     def send(self, session_id: str, text: str) -> dict[str, Any]:
         text = (text or "").strip()
         if not text:
@@ -750,11 +761,11 @@ class AgentService:
         if session is None:
             return {"ok": False, "error": "会话不存在，请先连接服务器"}
         conv = self.conversation(session_id)
-        if conv.busy or conv.loop_lock.locked() or conv.executing:
-            if not (conv.cancel.is_set() and self._wait_idle(conv, 0.6)):
+        # The user's message always wins: interrupt any in-flight reply or
+        # pending command confirmation and start a fresh turn with it.
+        if conv.busy or conv.loop_lock.locked() or conv.executing or conv.pending:
+            if not self._stop_run(conv, 1.5):
                 return {"ok": False, "error": "AI 正在回复中，请稍候"}
-        if conv.pending:
-            return {"ok": False, "error": "还有待确认的命令，请先处理"}
 
         # A fresh token per turn: an abandoned cancelled stream still holding
         # the old token must never see a later send "un-cancel" it.
@@ -776,16 +787,10 @@ class AgentService:
 
     def cancel(self, session_id: str) -> dict[str, Any]:
         conv = self.conversation(session_id)
-        conv.cancel.set()
-        with conv.decision_lock:
-            conv.decisions.clear()
-            pending = list(conv.pending)
-        for call_id in pending:
-            self._resolve_pending(conv, call_id, "skip", "")
         # Give the loop/command a moment to observe the token and release its
         # locks before telling the UI it is idle, so the next message is not
         # rejected with a stale "still replying" error.
-        self._wait_idle(conv, 0.8)
+        self._stop_run(conv, 0.8)
         self._emit_state(conv, busy=False)
         self.emit({"type": "cancelled", "session": session_id})
         return {"ok": True}
@@ -933,14 +938,31 @@ class AgentService:
                         leftover = list(conv.pending)
                     for call_id in leftover:
                         self._resolve_pending(conv, call_id, "skip", "")
+                    for call in auto:
+                        meta = conv.tool_meta.get(call["id"])
+                        if meta is not None:
+                            meta.update(status="skipped", output="用户取消了这条命令。")
+                        conv.messages.append(conv.tool_message(call["id"], "用户取消了这条命令，未执行。"))
                     self._persist(conv)
                     return
                 self._persist(conv)
-                for call in auto:
+                for index, call in enumerate(auto):
                     if conv.cancel.is_set():
+                        for rest in auto[index:]:
+                            meta = conv.tool_meta.get(rest["id"])
+                            if meta is not None:
+                                meta.update(status="skipped", output="用户取消了这条命令。")
+                            conv.messages.append(conv.tool_message(rest["id"], "用户取消了这条命令，未执行。"))
+                        self._persist(conv)
                         return
                     self._execute_call(conv, call)
                 if pending:
+                    if conv.cancel.is_set():
+                        with conv.decision_lock:
+                            leftover = list(conv.pending)
+                        for call_id in leftover:
+                            self._resolve_pending(conv, call_id, "skip", "")
+                        self._persist(conv)
                     self._emit_state(conv, busy=False)
                     return
             else:
