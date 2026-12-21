@@ -83,7 +83,7 @@ EDGE_HIT_TEST = {
 }
 
 #: ``COLORREF`` (0x00BBGGRR) values matching the dark/light app themes.
-BORDER_COLORS = {"dark": 0x003A2A21, "light": 0x00E9DFD8}
+BORDER_COLORS = {"dark": 0x007B5543, "light": 0x00E9DFD8}
 
 if IS_WINDOWS:
     _user32 = ctypes.WinDLL("user32", use_last_error=True)
