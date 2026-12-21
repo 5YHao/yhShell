@@ -1,6 +1,6 @@
 (() => {
   const settings = {
-    fontSize: 13,
+    fontSize: 12,
     fontFamily: 'Cascadia Mono, Consolas, monospace',
     theme: 'dark',
     agentApproval: 'safe',

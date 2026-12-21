@@ -699,7 +699,7 @@ async function main() {
   await shot(page, '7-settings-models.png');
   await page.click('#btn-sync-models');
   await page.waitForFunction(
-    "Array.from(document.querySelectorAll('.toast')).some((node) => node.textContent.includes('已同步'))",
+    "Array.from(document.querySelectorAll('.toast')).some((node) => node.textContent.includes('已刷新'))",
     { timeout: 8000 }
   );
   await clearToasts(page);
@@ -1029,10 +1029,10 @@ async function main() {
   await page.click('#side-nav .menu-item[data-view="terminal"]');
   const runtimeErrors = await page.evaluate(() => window.__yhErrors || []);
   const sideMenu = await page.evaluate(() => ({
-    items: Array.from(document.querySelectorAll('#side-nav .menu-item')).map((node) => ({
+    items: Array.from(document.querySelectorAll('#side-nav .menu-item[data-view]')).map((node) => ({
       view: node.dataset.view,
-      label: node.querySelector('.menu-item-label').textContent,
-      count: node.querySelector('.menu-item-count').textContent,
+      label: node.querySelector('.menu-item-label')?.textContent || '',
+      count: node.querySelector('.menu-item-count')?.textContent || '',
       active: node.classList.contains('active'),
     })),
     views: document.querySelectorAll('#main .view').length,

@@ -36,7 +36,7 @@ SEEDED_BASE_URL = "https://api.deepseek.com"
 SEEDED_MODEL = "deepseek-chat"
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "fontSize": 13,
+    "fontSize": 12,
     "fontFamily": "Cascadia Mono, JetBrains Mono, Consolas, monospace",
     "theme": "light",
     "agentApproval": "confirm",  # confirm | safe | auto
@@ -197,7 +197,7 @@ class Store:
 
         settings = copy.deepcopy(DEFAULT_SETTINGS)
         incoming_settings = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
-        settings["fontSize"] = _as_int(incoming_settings.get("fontSize"), 13, 9, 28)
+        settings["fontSize"] = _as_int(incoming_settings.get("fontSize"), 12, 9, 28)
         font = _clean(incoming_settings.get("fontFamily"), 200)
         if font:
             settings["fontFamily"] = font

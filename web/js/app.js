@@ -86,7 +86,7 @@
     booted: false,
     locked: false,
     settings: {
-      fontSize: 13,
+      fontSize: 12,
       fontFamily: 'Cascadia Mono, JetBrains Mono, Consolas, monospace',
       theme: 'light',
       agentApproval: 'confirm',
@@ -432,6 +432,27 @@
     fitActive();
   }
 
+  const MIN_FONT_SIZE = 9;
+  const MAX_FONT_SIZE = 28;
+  let fontSizeSaveTimer = null;
+
+  function setTerminalFontSize(size) {
+    const next = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(Number(size) || 12)));
+    if (next === Number(state.settings.fontSize)) return;
+    state.settings.fontSize = next;
+    applyFontSize(next);
+    const input = $('#set-fontsize');
+    if (input) input.value = next;
+    clearTimeout(fontSizeSaveTimer);
+    fontSizeSaveTimer = setTimeout(() => {
+      call('save_settings', { fontSize: state.settings.fontSize }).then((res) => {
+        if (res && res.ok && res.settings) {
+          state.settings.fontSize = Number(res.settings.fontSize) || state.settings.fontSize;
+        }
+      }).catch(() => {});
+    }, 300);
+  }
+
   function bindAiDivider() {
     const divider = $('#ai-divider');
     const panel = $('#ai-panel');
@@ -720,9 +741,22 @@
     session.el = wrap;
     session.hostEl = hostEl;
 
+    let wheelDelta = 0;
+    hostEl.addEventListener('wheel', (event) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1;
+      wheelDelta += event.deltaY * unit;
+      if (Math.abs(wheelDelta) < 20) return;
+      const step = wheelDelta < 0 ? 1 : -1;
+      wheelDelta = 0;
+      setTerminalFontSize(Number(state.settings.fontSize) + step);
+    }, { passive: false, capture: true });
+
     const term = new Terminal({
       fontFamily: state.settings.fontFamily,
-      fontSize: Number(state.settings.fontSize) || 13,
+      fontSize: Number(state.settings.fontSize) || 12,
       theme: TERM_THEMES[state.settings.theme === 'light' ? 'light' : 'dark'],
       cursorBlink: true,
       cursorStyle: 'bar',
@@ -4027,7 +4061,7 @@
   function fillSettingsForm() {
     const settings = state.settings;
     $('#set-theme').value = settings.theme || 'light';
-    $('#set-fontsize').value = settings.fontSize || 13;
+    $('#set-fontsize').value = settings.fontSize || 12;
     $('#set-approval').value = settings.agentApproval || 'confirm';
     $('#set-timeout').value = settings.commandTimeout || 90;
     $('#set-steps').value = settings.maxAgentSteps || 30;
@@ -4114,7 +4148,7 @@
   async function saveSettings() {
     const patch = {
       theme: $('#set-theme').value,
-      fontSize: Number($('#set-fontsize').value || 13),
+      fontSize: Number($('#set-fontsize').value || 12),
       agentApproval: $('#set-approval').value,
       commandTimeout: Number($('#set-timeout').value || 90),
       maxAgentSteps: Number($('#set-steps').value || 30),
@@ -4132,7 +4166,7 @@
     }
     state.settings = { ...state.settings, ...res.settings };
     applyTheme(state.settings.theme);
-    applyFontSize(Number(state.settings.fontSize) || 13);
+    applyFontSize(Number(state.settings.fontSize) || 12);
     updateApprovalUI();
     $('#settings-save-hint').textContent = '已保存';
     setTimeout(() => { $('#settings-save-hint').textContent = ''; }, 1800);
